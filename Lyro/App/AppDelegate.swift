@@ -143,7 +143,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = .clear
         hosting.autoresizingMask = [.width, .height]
-        hosting.onResize = { [weak self] in self?.refreshOverlay() }
         hosting.onDragEnd = { [weak self] in self?.handleMouseMoved() }
         container.addSubview(hosting)
         hostingView = hosting
@@ -415,16 +414,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshOverlay() {
-        let width = overlayPanel?.frame.width ?? 400
-        let height = overlayPanel?.frame.height ?? 200
-
+        let color = currentTextColor()
         hostingView?.rootView = OverlayView(
             lines: syncEngine.visibleLines,
             currentLineIndex: syncEngine.currentLineIndex,
+            textColor: color
+        )
+        hostingView?.updateHandleVisibility(
             isHovering: hostingView?.isMouseInside ?? false,
-            panelWidth: width,
-            panelHeight: height,
-            textColor: currentTextColor()
+            color: NSColor(color)
         )
     }
 

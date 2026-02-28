@@ -5,14 +5,20 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
 
     var isMouseInside = false
     private(set) var isDragging = false
-    var onResize: (() -> Void)?
     var onDragEnd: (() -> Void)?
 
     private let handleSize: CGFloat = 12
     private let topStripHeight: CGFloat = 20  // covers 4pt padding + 12pt pill + buffer
     private let topStripWidth: CGFloat = 80   // centered hit zone width
+    private let pillWidth: CGFloat = 60
+    private let pillHeight: CGFloat = 12
     private let minWidth: CGFloat = 250
     private let minHeight: CGFloat = 120
+
+    // CALayer-based grab handles (positioned via AppKit layout, not SwiftUI)
+    private var cornerLayers: [CALayer] = []
+    private var pillLayer: CALayer?
+    private var handleColor: NSColor = .white
 
     private enum HitRegion {
         case topEdge
@@ -23,6 +29,55 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
     private var activeRegion: HitRegion = .none
     private var dragStartMouse: NSPoint = .zero
     private var dragStartFrame: NSRect = .zero
+
+    // MARK: - Handle layers
+
+    private func setupHandleLayers() {
+        guard cornerLayers.isEmpty, let layer = self.layer else { return }
+        for _ in 0..<4 {
+            let l = CALayer()
+            l.backgroundColor = NSColor.clear.cgColor
+            layer.addSublayer(l)
+            cornerLayers.append(l)
+        }
+        let pill = CALayer()
+        pill.backgroundColor = NSColor.clear.cgColor
+        pill.cornerRadius = pillHeight / 2
+        layer.addSublayer(pill)
+        pillLayer = pill
+    }
+
+    private func repositionHandleLayers() {
+        guard cornerLayers.count == 4 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let w = bounds.width
+        let h = bounds.height
+        cornerLayers[0].frame = CGRect(x: 0, y: 0, width: handleSize, height: handleSize)
+        cornerLayers[1].frame = CGRect(x: w - handleSize, y: 0, width: handleSize, height: handleSize)
+        cornerLayers[2].frame = CGRect(x: 0, y: h - handleSize, width: handleSize, height: handleSize)
+        cornerLayers[3].frame = CGRect(x: w - handleSize, y: h - handleSize, width: handleSize, height: handleSize)
+        pillLayer?.frame = CGRect(x: (w - pillWidth) / 2, y: 4, width: pillWidth, height: pillHeight)
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        setupHandleLayers()
+        repositionHandleLayers()
+    }
+
+    func updateHandleVisibility(isHovering: Bool, color: NSColor) {
+        handleColor = color
+        let alpha: CGFloat = isHovering ? 0.4 : 0
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.2)
+        for l in cornerLayers {
+            l.backgroundColor = color.withAlphaComponent(alpha).cgColor
+        }
+        pillLayer?.backgroundColor = color.withAlphaComponent(alpha).cgColor
+        CATransaction.commit()
+    }
 
     // MARK: - Hit testing
     // NSHostingView.isFlipped == true → y=0 is at visual top, y increases downward
@@ -90,7 +145,6 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
-            onResize?()
 
         case .cornerBL:
             let newW = max(minWidth, dragStartFrame.width - dx)
@@ -101,7 +155,6 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
-            onResize?()
 
         case .cornerTR:
             let newW = max(minWidth, dragStartFrame.width + dx)
@@ -112,7 +165,6 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
-            onResize?()
 
         case .cornerTL:
             let newW = max(minWidth, dragStartFrame.width - dx)
@@ -123,11 +175,11 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
-            onResize?()
 
         case .none:
             break
         }
+        repositionHandleLayers()
     }
 
     override func mouseUp(with event: NSEvent) {
