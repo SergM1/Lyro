@@ -34,6 +34,7 @@ struct GrabHandleOverlay: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.2), value: isHovering)
     }
