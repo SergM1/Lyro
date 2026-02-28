@@ -23,4 +23,5 @@ enum SettingsKey {
     static let fadedLineBrightness = "fadedLineBrightness"
     static let textColorHex = "textColorHex"
     static let adaptiveTextColor = "adaptiveTextColor"
+    static let onboardingCompleted = "onboardingCompleted"
 }

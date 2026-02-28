@@ -39,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
 
+    // Onboarding
+    private var onboardingWindow: NSWindow?
+
     // Toggle + pause tracking
     private var isOverlayHidden = false
     private var wasHiddenByPause = false
@@ -55,6 +58,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTrackKey: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if UserDefaults.standard.bool(forKey: SettingsKey.onboardingCompleted) {
+            startNormal()
+        } else {
+            showOnboarding()
+        }
+    }
+
+    private func startNormal() {
         createOverlayPanel()
 
         spotifyService.onPollUpdate = { [weak self] in
@@ -70,6 +81,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.updateAdaptiveColorState()
         }
         updateAdaptiveColorState()
+    }
+
+    // MARK: - Onboarding
+
+    private func showOnboarding() {
+        let onboardingView = OnboardingView { [weak self] in
+            self?.completeOnboarding()
+        }
+
+        let hostingController = NSHostingController(rootView: onboardingView)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Welcome to Lyro"
+        window.contentViewController = hostingController
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        onboardingWindow = window
+    }
+
+    private func completeOnboarding() {
+        UserDefaults.standard.set(true, forKey: SettingsKey.onboardingCompleted)
+        onboardingWindow?.close()
+        onboardingWindow = nil
+        startNormal()
     }
 
     // MARK: - Overlay panel
@@ -385,6 +426,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    func resetOverlayPosition() {
+        let frame = defaultFrame()
+        overlayPanel?.setFrame(frame, display: true, animate: true)
+        let defaults = UserDefaults.standard
+        defaults.set(frame.origin.x, forKey: SettingsKey.overlayX)
+        defaults.set(frame.origin.y, forKey: SettingsKey.overlayY)
+        defaults.set(frame.width, forKey: SettingsKey.overlayWidth)
+        defaults.set(frame.height, forKey: SettingsKey.overlayHeight)
+        refreshOverlay()
+    }
+
     func toggleOverlay() {
         guard let panel = overlayPanel else { return }
         if panel.isVisible && !isOverlayHidden {
@@ -458,6 +510,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let obs = windowCloseObserver {
             NotificationCenter.default.removeObserver(obs)
             windowCloseObserver = nil
+        }
+    }
+
+    // MARK: - URL scheme
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard url.scheme == "lyrics" else { continue }
+            let command = url.host?.lowercased()
+            switch command {
+            case "toggle":
+                toggleOverlay()
+            case "show":
+                isOverlayHidden = false
+                wasHiddenByPause = false
+                overlayPanel?.orderFront(nil)
+                scheduleNextLineChange()
+            case "hide":
+                overlayPanel?.orderOut(nil)
+                overlayPanel?.ignoresMouseEvents = true
+                NSCursor.arrow.set()
+                isOverlayHidden = true
+                cancelLineTimer()
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: - Check for updates
+
+    func checkForUpdates() {
+        Task { @MainActor in
+            let result = await UpdateService.checkForUpdate()
+            let alert = NSAlert()
+
+            if let result {
+                alert.messageText = "Update Available"
+                alert.informativeText = "Version \(result.newVersion) is available! Your settings will be preserved. You may need to re-enable Screen Recording permission after updating."
+                alert.addButton(withTitle: "Download")
+                alert.addButton(withTitle: "Later")
+                let response = alert.runModal()
+                if response == .alertFirstButtonReturn {
+                    if let url = URL(string: result.url) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            } else {
+                alert.messageText = "You're Up to Date"
+                alert.informativeText = "Lyro is running the latest version."
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
         }
     }
 

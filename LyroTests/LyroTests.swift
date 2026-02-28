@@ -2,7 +2,6 @@
 //  LyroTests.swift
 //  LyroTests
 //
-//  Created by Sergei Malyshev on 27/02/2026.
 //
 
 import Testing

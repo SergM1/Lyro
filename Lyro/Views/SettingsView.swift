@@ -1,4 +1,5 @@
 import SwiftUI
+import ServiceManagement
 
 struct SettingsView: View {
     @AppStorage(SettingsKey.visibleLineCount) private var visibleLineCount: Int = 5
@@ -12,6 +13,7 @@ struct SettingsView: View {
     @State private var pickerColor: Color = .white
     @State private var showResetConfirmation = false
     @State private var showScreenRecordingAlert = false
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var pauseBehavior: Binding<PauseBehavior> {
         Binding(
@@ -23,6 +25,21 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                Section("General") {
+                    Toggle("Launch at Login", isOn: $launchAtLogin)
+                        .onChange(of: launchAtLogin) { _, enabled in
+                            do {
+                                if enabled {
+                                    try SMAppService.mainApp.register()
+                                } else {
+                                    try SMAppService.mainApp.unregister()
+                                }
+                            } catch {
+                                launchAtLogin = SMAppService.mainApp.status == .enabled
+                            }
+                        }
+                }
+
                 Section("Appearance") {
                     Stepper("Visible Lines: \(visibleLineCount)", value: $visibleLineCount, in: 1...10)
 

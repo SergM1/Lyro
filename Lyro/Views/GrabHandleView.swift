@@ -13,7 +13,7 @@ struct GrabHandleOverlay: View {
             // Top center pill (drag handle)
             VStack {
                 Capsule()
-                    .fill(handleColor.opacity(isHovering ? 0.3 : 0))
+                    .fill(handleColor.opacity(isHovering ? 0.4 : 0))
                     .frame(width: pillWidth, height: pillHeight)
                     .padding(.top, 4)
                 Spacer()
@@ -40,7 +40,7 @@ struct GrabHandleOverlay: View {
 
     private func cornerHandle() -> some View {
         Rectangle()
-            .fill(handleColor.opacity(isHovering ? 0.3 : 0))
+            .fill(handleColor.opacity(isHovering ? 0.4 : 0))
             .frame(width: handleSize, height: handleSize)
     }
 }
