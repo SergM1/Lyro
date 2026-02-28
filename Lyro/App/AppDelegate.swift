@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let lyricsService = LyricsService()
     let syncEngine = LyricsSyncEngine()
 
-    private var syncTimer: Timer?
+    private var lineTimer: DispatchSourceTimer?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
 
@@ -43,11 +43,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isOverlayHidden = false
     private var wasHiddenByPause = false
 
+    // Adaptive text color
+    private var adaptiveColorTimer: DispatchSourceTimer?
+    private var adaptiveColorObserver: NSObjectProtocol?
+    private var currentAdaptiveLuminance: BackgroundLuminance?
+    private var colorTransitionTimer: DispatchSourceTimer?
+    private var transitionFromColor: Color?
+    private var transitionToColor: Color?
+    private var transitionProgress: Double = 1.0
+
+    private var lastTrackKey: String?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         createOverlayPanel()
+
+        spotifyService.onPollUpdate = { [weak self] in
+            self?.handlePollUpdate()
+        }
         spotifyService.startPolling()
-        startSyncLoop()
-        handleUpdate()
+
+        adaptiveColorObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateAdaptiveColorState()
+        }
+        updateAdaptiveColorState()
     }
 
     // MARK: - Overlay panel
@@ -78,9 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = .clear
         hosting.autoresizingMask = [.width, .height]
+        hosting.onResize = { [weak self] in self?.refreshOverlay() }
+        hosting.onDragEnd = { [weak self] in self?.handleMouseMoved() }
         container.addSubview(hosting)
         hostingView = hosting
 
+        panel.contentMinSize = NSSize(width: 250, height: 120)
         panel.contentView = container
         panel.setFrame(frame, display: true)
         panel.orderFront(nil)
@@ -148,19 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshOverlay()
     }
 
-    // MARK: - Sync loop
+    // MARK: - Poll-driven update (replaces 30fps timer)
 
-    private func startSyncLoop() {
-        syncTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            self.handleUpdate()
-        }
-    }
-
-    private var lastTrackKey: String?
-
-    private func handleUpdate() {
-        // Skip everything if user toggled the overlay off
+    private func handlePollUpdate() {
         guard !isOverlayHidden else { return }
 
         if let track = spotifyService.currentTrack {
@@ -172,21 +187,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             if key != lastTrackKey {
                 lastTrackKey = key
+                cancelLineTimer()
                 Task { @MainActor in
                     await lyricsService.fetchLyrics(for: track)
                     syncEngine.loadLyrics(lyricsService.currentResult)
                     refreshOverlay()
+                    scheduleNextLineChange()
                 }
             }
 
             if spotifyService.isPlaying {
-                syncEngine.update(position: spotifyService.interpolatedPosition)
+                // Sync position from latest poll and refresh if line changed
+                let changed = syncEngine.update(position: spotifyService.interpolatedPosition)
+                if changed {
+                    refreshOverlay()
+                }
 
                 if wasHiddenByPause {
                     wasHiddenByPause = false
                     overlayPanel?.orderFront(nil)
                 }
+
+                // (Re)schedule the precise timer for the next line transition
+                scheduleNextLineChange()
             } else {
+                cancelLineTimer()
+
                 let behavior = PauseBehavior(rawValue:
                     UserDefaults.standard.string(forKey: SettingsKey.pauseBehavior) ?? ""
                 ) ?? .freeze
@@ -202,30 +228,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            let currentHover = hostingView?.isMouseInside ?? false
-            let currentWidth = overlayPanel?.frame.width ?? 0
-            let currentHeight = overlayPanel?.frame.height ?? 0
-            let needsRefresh =
-                syncEngine.currentLineIndex != lastRenderedLineIndex ||
-                syncEngine.visibleLines.count != lastRenderedLineCount ||
-                currentHover != lastRenderedHover ||
-                currentWidth != lastRenderedWidth ||
-                currentHeight != lastRenderedHeight
-
-            if needsRefresh {
-                refreshOverlay()
-                lastRenderedLineIndex = syncEngine.currentLineIndex
-                lastRenderedLineCount = syncEngine.visibleLines.count
-                lastRenderedHover = currentHover
-                lastRenderedWidth = currentWidth
-                lastRenderedHeight = currentHeight
-            }
             if !wasHiddenByPause {
                 overlayPanel?.orderFront(nil)
             }
         } else {
             if lastTrackKey != nil {
                 lastTrackKey = nil
+                cancelLineTimer()
                 syncEngine.loadLyrics(nil)
                 lyricsService.clearCache()
                 refreshOverlay()
@@ -234,45 +243,145 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: - Precise line-change timer
+
+    private func scheduleNextLineChange() {
+        cancelLineTimer()
+
+        guard spotifyService.isPlaying else { return }
+
+        guard let delay = syncEngine.timeUntilNextLine(
+            position: spotifyService.playerPosition,
+            sampledAt: spotifyService.lastPollTime
+        ) else { return }
+
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + delay, leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            self?.handleLineTimerFire()
+        }
+        lineTimer = timer
+        timer.resume()
+    }
+
+    private func handleLineTimerFire() {
+        guard !isOverlayHidden, spotifyService.isPlaying else { return }
+
+        let changed = syncEngine.update(position: spotifyService.interpolatedPosition)
+        if changed {
+            refreshOverlay()
+        }
+
+        // Schedule the next one
+        scheduleNextLineChange()
+    }
+
+    private func cancelLineTimer() {
+        lineTimer?.cancel()
+        lineTimer = nil
+    }
+
+    // MARK: - Adaptive text color
+
+    private func updateAdaptiveColorState() {
+        let enabled = UserDefaults.standard.bool(forKey: SettingsKey.adaptiveTextColor)
+        if enabled {
+            if adaptiveColorTimer == nil {
+                startAdaptiveColorSampling()
+            }
+        } else {
+            if adaptiveColorTimer != nil {
+                stopAdaptiveColorSampling()
+                refreshOverlay()
+            }
+        }
+    }
+
+    private func startAdaptiveColorSampling() {
+        stopAdaptiveColorSampling()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: 2.5, leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            self?.sampleBackgroundColor()
+        }
+        adaptiveColorTimer = timer
+        timer.resume()
+    }
+
+    private func stopAdaptiveColorSampling() {
+        adaptiveColorTimer?.cancel()
+        adaptiveColorTimer = nil
+        colorTransitionTimer?.cancel()
+        colorTransitionTimer = nil
+        currentAdaptiveLuminance = nil
+        transitionFromColor = nil
+        transitionToColor = nil
+        transitionProgress = 1.0
+    }
+
+    private func sampleBackgroundColor() {
+        guard let panel = overlayPanel, panel.isVisible else { return }
+        let newLum = AdaptiveColorSampler.sampleBehindPanel(
+            windowNumber: panel.windowNumber,
+            panelFrame: panel.frame,
+            current: currentAdaptiveLuminance
+        )
+        if newLum != currentAdaptiveLuminance {
+            let oldColor = currentTextColor()
+            currentAdaptiveLuminance = newLum
+            let newColor = currentTextColor()
+            animateColorTransition(from: oldColor, to: newColor)
+        }
+    }
+
+    private func animateColorTransition(from: Color, to: Color) {
+        colorTransitionTimer?.cancel()
+        transitionFromColor = from
+        transitionToColor = to
+        transitionProgress = 0.0
+        let steps = 8
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: 0.05)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.transitionProgress = min(1.0, self.transitionProgress + 1.0 / Double(steps))
+            self.refreshOverlay()
+            if self.transitionProgress >= 1.0 {
+                self.colorTransitionTimer?.cancel()
+                self.colorTransitionTimer = nil
+                self.transitionFromColor = nil
+                self.transitionToColor = nil
+            }
+        }
+        colorTransitionTimer = timer
+        timer.resume()
+    }
+
     // MARK: - Helpers
 
     private func currentTextColor() -> Color {
+        if let from = transitionFromColor, let to = transitionToColor, transitionProgress < 1.0 {
+            return from.interpolated(to: to, t: transitionProgress)
+        }
+        if UserDefaults.standard.bool(forKey: SettingsKey.adaptiveTextColor),
+           let lum = currentAdaptiveLuminance {
+            return lum == .dark ? .white : Color(hex: "#1A1A1A")
+        }
         let hex = UserDefaults.standard.string(forKey: SettingsKey.textColorHex) ?? "#FFFFFF"
         return Color(hex: hex)
     }
 
-    private func currentBlurOpacity() -> CGFloat {
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: SettingsKey.blurOpacity) != nil
-            ? CGFloat(defaults.double(forKey: SettingsKey.blurOpacity))
-            : 1.0
-    }
-
-    private func currentTintOpacity() -> CGFloat {
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: SettingsKey.tintOpacity) != nil
-            ? CGFloat(defaults.double(forKey: SettingsKey.tintOpacity))
-            : 0.4
-    }
-
     private func refreshOverlay() {
-        let defaults = UserDefaults.standard
-        let style = BackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.backgroundStyle) ?? "") ?? .none
         let width = overlayPanel?.frame.width ?? 400
         let height = overlayPanel?.frame.height ?? 200
-        let blurOp = currentBlurOpacity()
-        let tintOp = currentTintOpacity()
 
         hostingView?.rootView = OverlayView(
             lines: syncEngine.visibleLines,
             currentLineIndex: syncEngine.currentLineIndex,
             isHovering: hostingView?.isMouseInside ?? false,
-            backgroundStyle: style,
             panelWidth: width,
             panelHeight: height,
-            textColor: currentTextColor(),
-            blurOpacity: blurOp,
-            tintOpacity: tintOp
+            textColor: currentTextColor()
         )
     }
 
@@ -283,10 +392,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.ignoresMouseEvents = true
             NSCursor.arrow.set()
             isOverlayHidden = true
+            cancelLineTimer()
         } else {
             isOverlayHidden = false
             wasHiddenByPause = false
             panel.orderFront(nil)
+            scheduleNextLineChange()
         }
     }
 
@@ -354,7 +465,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         spotifyService.stopPolling()
-        syncTimer?.invalidate()
+        cancelLineTimer()
+        stopAdaptiveColorSampling()
+        if let obs = adaptiveColorObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
         tearDownSettings()

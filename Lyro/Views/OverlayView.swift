@@ -4,12 +4,9 @@ struct OverlayView: View {
     var lines: [IndexedLine]
     var currentLineIndex: Int
     var isHovering: Bool = false
-    var backgroundStyle: BackgroundStyle = .none
     var panelWidth: CGFloat = 400
     var panelHeight: CGFloat = 200
     var textColor: Color = .white
-    var blurOpacity: CGFloat = 1.0
-    var tintOpacity: CGFloat = 0.4
     var isPreview: Bool = false
 
     private var baseFontSize: CGFloat {
@@ -28,9 +25,17 @@ struct OverlayView: View {
     private var dynamicVPad: CGFloat { Self.dynamicVPad(for: panelHeight) }
 
     private var shadowColor: Color {
-        textColor.luminance > 0.5
-            ? .black
-            : .white
+        let lum = textColor.luminance
+        if lum > 0.5 {
+            // Light text → dark shadow
+            return .black
+        } else if lum < 0.15 && textColor.saturation < 0.3 {
+            // Very dark AND desaturated (black, dark grays) → light shadow
+            return .white
+        } else {
+            // Saturated/mid-dark text → darker shade of same color
+            return textColor.interpolated(to: .black, t: 0.6)
+        }
     }
 
     var body: some View {
@@ -67,23 +72,11 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, dynamicHPad)
             .padding(.vertical, dynamicVPad)
-            .background {
-                switch backgroundStyle {
-                case .none:
-                    Color.clear
-                case .vibrancyBlur:
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(.ultraThinMaterial)
-                        .opacity(blurOpacity)
-                case .darkTint:
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.black.opacity(tintOpacity))
-                }
-            }
+            .background(Color.clear)
 
             // Grab handle indicators
             if !isPreview {
-                GrabHandleOverlay(isHovering: isHovering)
+                GrabHandleOverlay(isHovering: isHovering, handleColor: textColor)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

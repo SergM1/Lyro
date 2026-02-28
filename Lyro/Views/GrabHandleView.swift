@@ -2,17 +2,18 @@ import SwiftUI
 
 struct GrabHandleOverlay: View {
     var isHovering: Bool
+    var handleColor: Color = .white
 
     private let handleSize: CGFloat = 12
     private let pillWidth: CGFloat = 60
-    private let pillHeight: CGFloat = 6
+    private let pillHeight: CGFloat = 12
 
     var body: some View {
         ZStack {
             // Top center pill (drag handle)
             VStack {
                 Capsule()
-                    .fill(Color.white.opacity(isHovering ? 0.3 : 0))
+                    .fill(handleColor.opacity(isHovering ? 0.3 : 0))
                     .frame(width: pillWidth, height: pillHeight)
                     .padding(.top, 4)
                 Spacer()
@@ -39,7 +40,7 @@ struct GrabHandleOverlay: View {
 
     private func cornerHandle() -> some View {
         Rectangle()
-            .fill(Color.white.opacity(isHovering ? 0.3 : 0))
+            .fill(handleColor.opacity(isHovering ? 0.3 : 0))
             .frame(width: handleSize, height: handleSize)
     }
 }

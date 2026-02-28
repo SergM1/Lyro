@@ -2,22 +2,16 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage(SettingsKey.visibleLineCount) private var visibleLineCount: Int = 5
-    @AppStorage(SettingsKey.backgroundStyle) private var backgroundStyleRaw: String = BackgroundStyle.none.rawValue
     @AppStorage(SettingsKey.pauseBehavior) private var pauseBehaviorRaw: String = PauseBehavior.freeze.rawValue
     @AppStorage(SettingsKey.currentLineBrightness) private var currentLineBrightness: Double = 1.0
     @AppStorage(SettingsKey.fadedLineBrightness) private var fadedLineBrightness: Double = 0.4
     @AppStorage(SettingsKey.textColorHex) private var textColorHex: String = "#FFFFFF"
-    @AppStorage(SettingsKey.blurOpacity) private var blurOpacity: Double = 1.0
-    @AppStorage(SettingsKey.tintOpacity) private var tintOpacity: Double = 0.4
+
+    @AppStorage(SettingsKey.adaptiveTextColor) private var adaptiveTextColor: Bool = false
 
     @State private var pickerColor: Color = .white
-
-    private var backgroundStyle: Binding<BackgroundStyle> {
-        Binding(
-            get: { BackgroundStyle(rawValue: backgroundStyleRaw) ?? .none },
-            set: { backgroundStyleRaw = $0.rawValue }
-        )
-    }
+    @State private var showResetConfirmation = false
+    @State private var showScreenRecordingAlert = false
 
     private var pauseBehavior: Binding<PauseBehavior> {
         Binding(
@@ -26,35 +20,10 @@ struct SettingsView: View {
         )
     }
 
-    private var currentBackgroundStyle: BackgroundStyle {
-        BackgroundStyle(rawValue: backgroundStyleRaw) ?? .none
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section("Appearance") {
-                    Picker("Background Style", selection: backgroundStyle) {
-                        ForEach(BackgroundStyle.allCases, id: \.self) { style in
-                            Text(style.displayName).tag(style)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-
-                    if currentBackgroundStyle == .vibrancyBlur {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Blur Intensity: \(Int(blurOpacity * 100))%")
-                            Slider(value: $blurOpacity, in: 0.1...1.0, step: 0.05)
-                        }
-                    }
-
-                    if currentBackgroundStyle == .darkTint {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Tint Opacity: \(Int(tintOpacity * 100))%")
-                            Slider(value: $tintOpacity, in: 0.1...0.9, step: 0.05)
-                        }
-                    }
-
                     Stepper("Visible Lines: \(visibleLineCount)", value: $visibleLineCount, in: 1...10)
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -71,6 +40,23 @@ struct SettingsView: View {
                         .onChange(of: pickerColor) { _, newColor in
                             textColorHex = newColor.hexString
                         }
+                        .disabled(adaptiveTextColor)
+                        .opacity(adaptiveTextColor ? 0.5 : 1.0)
+
+                    Toggle(isOn: $adaptiveTextColor) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Adaptive Text Color")
+                            Text("Automatically adjusts text color based on what's behind the lyrics. Requires Screen Recording permission.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onChange(of: adaptiveTextColor) { _, enabled in
+                        if enabled && !CGPreflightScreenCaptureAccess() {
+                            adaptiveTextColor = false
+                            showScreenRecordingAlert = true
+                        }
+                    }
                 }
 
                 Section("Behavior") {
@@ -86,7 +72,7 @@ struct SettingsView: View {
                     HStack {
                         Spacer()
                         Button(role: .destructive) {
-                            confirmReset()
+                            showResetConfirmation = true
                         } label: {
                             Text("Reset All to Defaults")
                         }
@@ -100,32 +86,31 @@ struct SettingsView: View {
         .onAppear {
             pickerColor = Color(hex: textColorHex)
         }
-    }
-
-    // MARK: - Actions
-
-    private func confirmReset() {
-        let alert = NSAlert()
-        alert.messageText = "Reset All Settings?"
-        alert.informativeText = "This will reset all settings to their default values. This cannot be undone."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Reset")
-        alert.addButton(withTitle: "Cancel")
-
-        if alert.runModal() == .alertFirstButtonReturn {
-            resetToDefaults()
+        .alert("Reset All Settings?", isPresented: $showResetConfirmation) {
+            Button("Reset", role: .destructive) { resetToDefaults() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This will reset all settings to their default values. This cannot be undone.")
+        }
+        .alert("Screen Recording Permission Required", isPresented: $showScreenRecordingAlert) {
+            Button("Open System Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Adaptive Text Color needs Screen Recording permission to see what's behind the lyrics overlay. Please enable it for Lyro in System Settings > Privacy & Security > Screen Recording, then try again.")
         }
     }
 
     private func resetToDefaults() {
         visibleLineCount = 5
-        backgroundStyleRaw = BackgroundStyle.none.rawValue
         pauseBehaviorRaw = PauseBehavior.freeze.rawValue
         currentLineBrightness = 1.0
         fadedLineBrightness = 0.4
         textColorHex = "#FFFFFF"
-        blurOpacity = 1.0
-        tintOpacity = 0.4
+        adaptiveTextColor = false
 
         pickerColor = .white
     }

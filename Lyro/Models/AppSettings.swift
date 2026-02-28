@@ -1,19 +1,5 @@
 import Foundation
 
-enum BackgroundStyle: String, CaseIterable {
-    case none
-    case vibrancyBlur
-    case darkTint
-
-    var displayName: String {
-        switch self {
-        case .none: return "None"
-        case .vibrancyBlur: return "Vibrancy Blur"
-        case .darkTint: return "Dark Tint"
-        }
-    }
-}
-
 enum PauseBehavior: String, CaseIterable {
     case freeze
     case hideOverlay
@@ -27,7 +13,6 @@ enum PauseBehavior: String, CaseIterable {
 }
 
 enum SettingsKey {
-    static let backgroundStyle = "backgroundStyle"
     static let overlayX = "overlayX"
     static let overlayY = "overlayY"
     static let overlayWidth = "overlayWidth"
@@ -37,6 +22,5 @@ enum SettingsKey {
     static let currentLineBrightness = "currentLineBrightness"
     static let fadedLineBrightness = "fadedLineBrightness"
     static let textColorHex = "textColorHex"
-    static let blurOpacity = "blurOpacity"
-    static let tintOpacity = "tintOpacity"
+    static let adaptiveTextColor = "adaptiveTextColor"
 }

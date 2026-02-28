@@ -32,4 +32,25 @@ extension Color {
         guard let c = NSColor(self).usingColorSpace(.sRGB) else { return 1.0 }
         return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
     }
+
+    /// HSB saturation (0 = gray/black/white, 1 = fully saturated).
+    var saturation: Double {
+        guard let c = NSColor(self).usingColorSpace(.sRGB) else { return 0.0 }
+        let r = c.redComponent, g = c.greenComponent, b = c.blueComponent
+        let maxC = max(r, g, b), minC = min(r, g, b)
+        guard maxC > 0 else { return 0.0 }
+        return (maxC - minC) / maxC
+    }
+
+    /// Linear interpolation between two colors in sRGB space.
+    func interpolated(to other: Color, t: Double) -> Color {
+        guard let c1 = NSColor(self).usingColorSpace(.sRGB),
+              let c2 = NSColor(other).usingColorSpace(.sRGB) else { return other }
+        let clamped = max(0.0, min(1.0, t))
+        return Color(
+            red: c1.redComponent + (c2.redComponent - c1.redComponent) * clamped,
+            green: c1.greenComponent + (c2.greenComponent - c1.greenComponent) * clamped,
+            blue: c1.blueComponent + (c2.blueComponent - c1.blueComponent) * clamped
+        )
+    }
 }

@@ -71,8 +71,10 @@ final class LyricsSyncEngine {
         currentLineIndex = 0
     }
 
-    func update(position: TimeInterval) {
-        guard isSynced, !lines.isEmpty else { return }
+    /// Updates currentLineIndex based on playback position. Returns true if it changed.
+    @discardableResult
+    func update(position: TimeInterval) -> Bool {
+        guard isSynced, !lines.isEmpty else { return false }
 
         // Binary search for the last line where timestamp <= position
         var low = 0
@@ -91,7 +93,24 @@ final class LyricsSyncEngine {
 
         if result != currentLineIndex {
             currentLineIndex = result
+            return true
         }
+        return false
+    }
+
+    /// Returns the delay (in seconds from now) until the next line change,
+    /// given the current playback position and the wall-clock time it was sampled.
+    func timeUntilNextLine(position: TimeInterval, sampledAt: Date) -> TimeInterval? {
+        guard isSynced, !lines.isEmpty else { return nil }
+        let nextIndex = currentLineIndex + 1
+        guard nextIndex < lines.count else { return nil }
+
+        let nextTimestamp = lines[nextIndex].timestamp
+        let elapsed = Date().timeIntervalSince(sampledAt)
+        let currentPosition = position + elapsed
+        let delay = nextTimestamp - currentPosition
+
+        return delay > 0 ? delay : 0
     }
 }
 

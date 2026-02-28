@@ -11,8 +11,12 @@ final class SpotifyService {
     var isPlaying: Bool = false
     var isSpotifyRunning: Bool = false
 
-    private var lastPollTime: Date = .now
-    private var pollTimer: Timer?
+    private(set) var lastPollTime: Date = .now
+    private var pollTimer: DispatchSourceTimer?
+    private let pollQueue = DispatchQueue(label: "smlsv.Lyro.SpotifyPoll", qos: .utility)
+
+    /// Called on the main queue after each successful poll.
+    var onPollUpdate: (() -> Void)?
 
     var interpolatedPosition: TimeInterval {
         guard isPlaying else { return playerPosition }
@@ -23,14 +27,27 @@ final class SpotifyService {
         guard pollTimer == nil else { return }
         logger.info("Starting Spotify polling")
         poll()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.poll()
-        }
+        schedulePoll()
     }
 
     func stopPolling() {
-        pollTimer?.invalidate()
+        pollTimer?.cancel()
         pollTimer = nil
+    }
+
+    private func schedulePoll() {
+        let timer = DispatchSource.makeTimerSource(queue: pollQueue)
+        let interval: TimeInterval = isPlaying ? 1.0 : 5.0
+        timer.schedule(deadline: .now() + interval, leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            self?.poll()
+            DispatchQueue.main.async {
+                self?.schedulePoll()
+            }
+        }
+        pollTimer?.cancel()
+        pollTimer = timer
+        timer.resume()
     }
 
     private func poll() {
@@ -56,42 +73,45 @@ final class SpotifyService {
         let result = appleScript.executeAndReturnError(&error)
 
         if error != nil {
-            isSpotifyRunning = false
-            isPlaying = false
-            currentTrack = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.isSpotifyRunning = false
+                self?.isPlaying = false
+                self?.currentTrack = nil
+                self?.onPollUpdate?()
+            }
             return
         }
 
         guard let output = result.stringValue else {
-            isSpotifyRunning = false
-            isPlaying = false
-            currentTrack = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.isSpotifyRunning = false
+                self?.isPlaying = false
+                self?.currentTrack = nil
+                self?.onPollUpdate?()
+            }
             return
         }
 
         if output == "NOT_RUNNING" {
-            isSpotifyRunning = false
-            isPlaying = false
-            currentTrack = nil
+            DispatchQueue.main.async { [weak self] in
+                self?.isSpotifyRunning = false
+                self?.isPlaying = false
+                self?.currentTrack = nil
+                self?.onPollUpdate?()
+            }
             return
         }
 
         let parts = output.components(separatedBy: "|||")
         guard parts.count == 6 else { return }
 
-        isSpotifyRunning = true
-
         let name = parts[0]
         let artist = parts[1]
         let album = parts[2]
-        // Spotify returns duration in milliseconds
         let durationMs = Double(parts[3]) ?? 0
         let position = Double(parts[4]) ?? 0
         let state = parts[5]
-
-        isPlaying = state == "playing"
-        playerPosition = position
-        lastPollTime = Date()
+        let nowPlaying = state == "playing"
 
         let track = Track(
             name: name,
@@ -100,9 +120,25 @@ final class SpotifyService {
             duration: durationMs / 1000.0
         )
 
-        if !track.isSameTrack(as: currentTrack) {
-            logger.info("Track changed: \(name) by \(artist)")
-            currentTrack = track
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let wasPlaying = self.isPlaying
+            self.isSpotifyRunning = true
+            self.isPlaying = nowPlaying
+            self.playerPosition = position
+            self.lastPollTime = Date()
+
+            if !track.isSameTrack(as: self.currentTrack) {
+                self.logger.info("Track changed: \(name) by \(artist)")
+                self.currentTrack = track
+            }
+
+            self.onPollUpdate?()
+
+            // Reschedule if play state changed (to switch between 1s and 5s)
+            if wasPlaying != nowPlaying {
+                self.schedulePoll()
+            }
         }
     }
 }

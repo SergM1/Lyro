@@ -5,6 +5,8 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
 
     var isMouseInside = false
     private(set) var isDragging = false
+    var onResize: (() -> Void)?
+    var onDragEnd: (() -> Void)?
 
     private let handleSize: CGFloat = 12
     private let topStripHeight: CGFloat = 12  // hit zone height (visual pill is smaller)
@@ -88,6 +90,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
+            onResize?()
 
         case .cornerBL:
             let newW = max(minWidth, dragStartFrame.width - dx)
@@ -98,6 +101,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
+            onResize?()
 
         case .cornerTR:
             let newW = max(minWidth, dragStartFrame.width + dx)
@@ -108,6 +112,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
+            onResize?()
 
         case .cornerTL:
             let newW = max(minWidth, dragStartFrame.width - dx)
@@ -118,6 +123,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
                 width: newW,
                 height: newH
             ), display: true)
+            onResize?()
 
         case .none:
             break
@@ -128,6 +134,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
         isDragging = false
         activeRegion = .none
         persistFrame()
+        onDragEnd?()
     }
 
     private func persistFrame() {
