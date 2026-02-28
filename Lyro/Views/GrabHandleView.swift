@@ -9,32 +9,25 @@ struct GrabHandleOverlay: View {
     private let pillHeight: CGFloat = 12
 
     var body: some View {
-        ZStack {
-            // Top center pill (drag handle)
-            VStack {
+        GeometryReader { geo in
+            ZStack {
+                // Top center pill (drag handle)
                 Capsule()
                     .fill(handleColor.opacity(isHovering ? 0.4 : 0))
                     .frame(width: pillWidth, height: pillHeight)
-                    .padding(.top, 4)
-                Spacer()
-            }
+                    .position(x: geo.size.width / 2, y: 4 + pillHeight / 2)
 
-            // Corner handles
-            VStack {
-                HStack {
-                    cornerHandle()
-                    Spacer()
-                    cornerHandle()
-                }
-                Spacer()
-                HStack {
-                    cornerHandle()
-                    Spacer()
-                    cornerHandle()
-                }
+                // Corner handles — absolute positioning
+                cornerHandle()
+                    .position(x: handleSize / 2, y: handleSize / 2)
+                cornerHandle()
+                    .position(x: geo.size.width - handleSize / 2, y: handleSize / 2)
+                cornerHandle()
+                    .position(x: handleSize / 2, y: geo.size.height - handleSize / 2)
+                cornerHandle()
+                    .position(x: geo.size.width - handleSize / 2, y: geo.size.height - handleSize / 2)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .animation(.easeInOut(duration: 0.2), value: isHovering)
     }

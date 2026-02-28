@@ -9,7 +9,7 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
     var onDragEnd: (() -> Void)?
 
     private let handleSize: CGFloat = 12
-    private let topStripHeight: CGFloat = 12  // hit zone height (visual pill is smaller)
+    private let topStripHeight: CGFloat = 20  // covers 4pt padding + 12pt pill + buffer
     private let topStripWidth: CGFloat = 80   // centered hit zone width
     private let minWidth: CGFloat = 250
     private let minHeight: CGFloat = 120
