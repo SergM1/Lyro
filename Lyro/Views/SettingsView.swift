@@ -67,14 +67,10 @@ struct SettingsView: View {
                         Slider(value: $fadedLineBrightness, in: 0.0...1.0, step: 0.05)
                     }
 
-                    HStack {
-                        Text("Text Color:")
-                        Spacer()
-                        ColorPicker("Pick color:", selection: $pickerColor, supportsOpacity: false)
-                            .onChange(of: pickerColor) { _, newColor in
-                                textColorHex = newColor.hexString
-                            }
-                    }
+                    ColorPicker("Pick text color:", selection: $pickerColor, supportsOpacity: false)
+                        .onChange(of: pickerColor) { _, newColor in
+                            textColorHex = newColor.hexString
+                        }
                 }
 
                 Section("Behavior") {

@@ -21,8 +21,11 @@ struct OverlayView: View {
         return max(min(fromWidth, fromHeight), 10)
     }
 
-    private var dynamicHPad: CGFloat { max(panelWidth * 0.01, 2) }
-    private var dynamicVPad: CGFloat { max(panelHeight * 0.01, 2) + 5 }
+    static func dynamicHPad(for width: CGFloat) -> CGFloat { max(width * 0.01, 2) }
+    static func dynamicVPad(for height: CGFloat) -> CGFloat { max(height * 0.01, 2) + 5 }
+
+    private var dynamicHPad: CGFloat { Self.dynamicHPad(for: panelWidth) }
+    private var dynamicVPad: CGFloat { Self.dynamicVPad(for: panelHeight) }
 
     private var shadowColor: Color {
         textColor.luminance > 0.5

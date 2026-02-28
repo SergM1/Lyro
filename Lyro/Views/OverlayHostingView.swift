@@ -26,9 +26,6 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
     // NSHostingView.isFlipped == true → y=0 is at visual top, y increases downward
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // point arrives in superview's coordinate system (unflipped).
-        // Convert to self's coordinate system (flipped) so hitRegion
-        // uses consistent y-down coordinates.
         let local = convert(point, from: superview)
         let region = hitRegion(at: local)
         switch region {
