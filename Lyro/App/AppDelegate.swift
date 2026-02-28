@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let y = defaults.double(forKey: SettingsKey.overlayY)
         let w = defaults.double(forKey: SettingsKey.overlayWidth)
         let h = defaults.double(forKey: SettingsKey.overlayHeight)
-        guard w >= 200, h >= 100 else { return nil }
+        guard w >= 250, h >= 120 else { return nil }
         return NSRect(x: x, y: y, width: w, height: h)
     }
 

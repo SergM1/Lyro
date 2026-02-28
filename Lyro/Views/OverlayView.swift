@@ -13,7 +13,7 @@ struct OverlayView: View {
         let lineCount = CGFloat(max(lines.count, 1))
         let availableHeight = panelHeight - 24  // 12pt padding top + bottom
         let fromHeight = availableHeight / (lineCount * 1.4)
-        return min(max(min(fromWidth, fromHeight), 10), 28)
+        return max(min(fromWidth, fromHeight), 10)
     }
 
     var body: some View {
@@ -38,12 +38,22 @@ struct OverlayView: View {
                         .shadow(color: .black.opacity(0.8), radius: 2, x: 0, y: 1)
                 } else {
                     ForEach(lines) { indexedLine in
-                        Text(indexedLine.line.text.isEmpty ? "..." : indexedLine.line.text)
-                            .font(.system(size: baseFontSize, weight: indexedLine.fontWeight))
-                            .foregroundStyle(.white.opacity(indexedLine.opacity))
-                            .shadow(color: .black.opacity(0.8), radius: 2, x: 0, y: 1)
+                        let displayText = indexedLine.line.text.isEmpty ? "..." : indexedLine.line.text
+                        // Hidden semibold copy determines the layout size,
+                        // preventing jumps when weight changes to semibold.
+                        Text(displayText)
+                            .font(.system(size: baseFontSize, weight: .semibold))
+                            .hidden()
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.center)
+                            .overlay {
+                                Text(displayText)
+                                    .font(.system(size: baseFontSize, weight: indexedLine.fontWeight))
+                                    .foregroundStyle(.white.opacity(indexedLine.opacity))
+                                    .shadow(color: .black.opacity(0.8), radius: 2, x: 0, y: 1)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .multilineTextAlignment(.center)
+                            }
                             .animation(.easeInOut(duration: 0.25), value: indexedLine.offset)
                     }
                 }

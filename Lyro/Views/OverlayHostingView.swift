@@ -9,8 +9,8 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
     private let handleSize: CGFloat = 12
     private let topStripHeight: CGFloat = 12  // hit zone height (visual pill is smaller)
     private let topStripWidth: CGFloat = 80   // centered hit zone width
-    private let minWidth: CGFloat = 200
-    private let minHeight: CGFloat = 100
+    private let minWidth: CGFloat = 250
+    private let minHeight: CGFloat = 120
 
     private enum HitRegion {
         case topEdge
