@@ -5,8 +5,6 @@ import os
 /// Container view that passes clicks through to apps behind when no subview claims the hit.
 private final class PassthroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
-        // Ask subviews (in front-to-back order). If none claim, return nil → click-through.
-        // point is already in self's coordinate system — hitTest expects superview coords.
         for subview in subviews.reversed() {
             if let hit = subview.hitTest(point) {
                 return hit
@@ -21,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var overlayPanel: NSPanel?
     private var hostingView: OverlayHostingView?
-    private var blurView: NSVisualEffectView?
 
     let spotifyService = SpotifyService()
     let lyricsService = LyricsService()
@@ -37,12 +34,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastRenderedWidth: CGFloat = 0
     private var lastRenderedHeight: CGFloat = 0
 
+    // Settings window
+    private var settingsWindow: NSWindow?
+    private var settingsObserver: NSObjectProtocol?
+    private var windowCloseObserver: NSObjectProtocol?
+
+    // Toggle + pause tracking
+    private var isOverlayHidden = false
+    private var wasHiddenByPause = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         createOverlayPanel()
         spotifyService.startPolling()
         startSyncLoop()
         handleUpdate()
     }
+
+    // MARK: - Overlay panel
 
     private func createOverlayPanel() {
         let frame = savedFrame() ?? defaultFrame()
@@ -60,26 +68,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        // Passthrough container — returns nil from hitTest when no subview claims
         let container = PassthroughView(frame: NSRect(origin: .zero, size: frame.size))
         container.wantsLayer = true
         container.layer?.backgroundColor = .clear
         container.autoresizingMask = [.width, .height]
 
-        // Blur view (hidden by default)
-        let blur = NSVisualEffectView(frame: container.bounds)
-        blur.material = .hudWindow
-        blur.blendingMode = .behindWindow
-        blur.state = .active
-        blur.wantsLayer = true
-        blur.layer?.cornerRadius = 12
-        blur.layer?.masksToBounds = true
-        blur.autoresizingMask = [.width, .height]
-        blur.isHidden = true
-        container.addSubview(blur)
-        blurView = blur
-
-        // Hosting view on top
         let hosting = OverlayHostingView(rootView: OverlayView(lines: [], currentLineIndex: 0))
         hosting.frame = container.bounds
         hosting.wantsLayer = true
@@ -115,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return NSRect(x: x, y: y, width: w, height: h)
     }
 
-    // MARK: - Mouse event monitors (global + local)
+    // MARK: - Mouse event monitors
 
     private func setupMouseMonitors() {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
@@ -131,7 +124,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel = overlayPanel, panel.isVisible,
               let hosting = hostingView else { return }
 
-        // Don't toggle mid-drag — panel must stay interactive
         if hosting.isDragging { return }
 
         let screenPoint = NSEvent.mouseLocation
@@ -156,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshOverlay()
     }
 
+    // MARK: - Sync loop
+
     private func startSyncLoop() {
         syncTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -166,11 +160,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastTrackKey: String?
 
     private func handleUpdate() {
-        // Handle track changes
+        // Skip everything if user toggled the overlay off
+        guard !isOverlayHidden else { return }
+
         if let track = spotifyService.currentTrack {
             let key = "\(track.name)|\(track.artist)"
 
-            // Defensive: if lyrics were lost (e.g. Spotify restart), re-trigger fetch
             if syncEngine.lines.isEmpty && !lyricsService.isFetching && lastTrackKey != nil {
                 lastTrackKey = nil
             }
@@ -184,12 +179,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            // Update sync position
             if spotifyService.isPlaying {
                 syncEngine.update(position: spotifyService.interpolatedPosition)
+
+                if wasHiddenByPause {
+                    wasHiddenByPause = false
+                    overlayPanel?.orderFront(nil)
+                }
+            } else {
+                let behavior = PauseBehavior(rawValue:
+                    UserDefaults.standard.string(forKey: SettingsKey.pauseBehavior) ?? ""
+                ) ?? .freeze
+
+                switch behavior {
+                case .freeze:
+                    break
+                case .hideOverlay:
+                    if overlayPanel?.isVisible ?? false {
+                        overlayPanel?.orderOut(nil)
+                        wasHiddenByPause = true
+                    }
+                }
             }
 
-            // Only refresh when state actually changes — avoids interrupting SwiftUI animations
             let currentHover = hostingView?.isMouseInside ?? false
             let currentWidth = overlayPanel?.frame.width ?? 0
             let currentHeight = overlayPanel?.frame.height ?? 0
@@ -208,21 +220,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 lastRenderedWidth = currentWidth
                 lastRenderedHeight = currentHeight
             }
-            overlayPanel?.orderFront(nil)
+            if !wasHiddenByPause {
+                overlayPanel?.orderFront(nil)
+            }
         } else {
             if lastTrackKey != nil {
                 lastTrackKey = nil
                 syncEngine.loadLyrics(nil)
                 lyricsService.clearCache()
                 refreshOverlay()
+                wasHiddenByPause = false
             }
         }
     }
 
+    // MARK: - Helpers
+
+    private func currentTextColor() -> Color {
+        let hex = UserDefaults.standard.string(forKey: SettingsKey.textColorHex) ?? "#FFFFFF"
+        return Color(hex: hex)
+    }
+
+    private func currentBlurOpacity() -> CGFloat {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: SettingsKey.blurOpacity) != nil
+            ? CGFloat(defaults.double(forKey: SettingsKey.blurOpacity))
+            : 1.0
+    }
+
+    private func currentTintOpacity() -> CGFloat {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: SettingsKey.tintOpacity) != nil
+            ? CGFloat(defaults.double(forKey: SettingsKey.tintOpacity))
+            : 0.4
+    }
+
     private func refreshOverlay() {
-        let style = BackgroundStyle(rawValue: UserDefaults.standard.string(forKey: SettingsKey.backgroundStyle) ?? "") ?? .none
+        let defaults = UserDefaults.standard
+        let style = BackgroundStyle(rawValue: defaults.string(forKey: SettingsKey.backgroundStyle) ?? "") ?? .none
         let width = overlayPanel?.frame.width ?? 400
         let height = overlayPanel?.frame.height ?? 200
+        let blurOp = currentBlurOpacity()
+        let tintOp = currentTintOpacity()
 
         hostingView?.rootView = OverlayView(
             lines: syncEngine.visibleLines,
@@ -230,27 +269,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isHovering: hostingView?.isMouseInside ?? false,
             backgroundStyle: style,
             panelWidth: width,
-            panelHeight: height
+            panelHeight: height,
+            textColor: currentTextColor(),
+            blurOpacity: blurOp,
+            tintOpacity: tintOp
         )
-
-        blurView?.isHidden = (style != .vibrancyBlur)
     }
 
     func toggleOverlay() {
         guard let panel = overlayPanel else { return }
-        if panel.isVisible {
+        if panel.isVisible && !isOverlayHidden {
             panel.orderOut(nil)
             panel.ignoresMouseEvents = true
             NSCursor.arrow.set()
+            isOverlayHidden = true
         } else {
+            isOverlayHidden = false
+            wasHiddenByPause = false
             panel.orderFront(nil)
         }
     }
+
+    // MARK: - Settings window
+
+    func openSettings() {
+        if let window = settingsWindow, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let settingsView = SettingsView()
+        let hostingController = NSHostingController(rootView: settingsView)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 500),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Lyro Settings"
+        window.contentViewController = hostingController
+        window.isReleasedWhenClosed = false
+
+        let fittingSize = hostingController.view.fittingSize
+        window.setContentSize(NSSize(
+            width: max(420, fittingSize.width),
+            height: max(400, fittingSize.height)
+        ))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow = window
+
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.tearDownSettings()
+        }
+
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshOverlay()
+        }
+    }
+
+    private func tearDownSettings() {
+        if let obs = settingsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            settingsObserver = nil
+        }
+        if let obs = windowCloseObserver {
+            NotificationCenter.default.removeObserver(obs)
+            windowCloseObserver = nil
+        }
+    }
+
+    // MARK: - Lifecycle
 
     func applicationWillTerminate(_ notification: Notification) {
         spotifyService.stopPolling()
         syncTimer?.invalidate()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
+        tearDownSettings()
     }
 }

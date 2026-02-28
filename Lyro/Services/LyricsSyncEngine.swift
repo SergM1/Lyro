@@ -10,16 +10,51 @@ final class LyricsSyncEngine {
 
     var visibleLines: [IndexedLine] {
         guard !lines.isEmpty else { return [] }
-        let count = 5 // total visible lines
-        let half = count / 2
-        let start = max(0, currentLineIndex - half)
+
+        let defaults = UserDefaults.standard
+        let count = defaults.object(forKey: SettingsKey.visibleLineCount) != nil
+            ? max(1, min(10, defaults.integer(forKey: SettingsKey.visibleLineCount)))
+            : 5
+        let currentBrightness = defaults.object(forKey: SettingsKey.currentLineBrightness) != nil
+            ? defaults.double(forKey: SettingsKey.currentLineBrightness)
+            : 1.0
+        let fadedBrightness = defaults.object(forKey: SettingsKey.fadedLineBrightness) != nil
+            ? defaults.double(forKey: SettingsKey.fadedLineBrightness)
+            : 0.4
+
+        return buildLines(count: count, currentBrightness: currentBrightness, fadedBrightness: fadedBrightness)
+    }
+
+    func previewLines(count: Int, currentBrightness: Double, fadedBrightness: Double) -> [IndexedLine] {
+        guard !lines.isEmpty else { return [] }
+        return buildLines(
+            count: max(1, min(10, count)),
+            currentBrightness: currentBrightness,
+            fadedBrightness: fadedBrightness
+        )
+    }
+
+    private func buildLines(count: Int, currentBrightness: Double, fadedBrightness: Double) -> [IndexedLine] {
+        // For count=2: current + 1 after. For count=3: 1 before + current + 1 after.
+        // linesBefore: 0 for count 1-2, 1 for count 3-4, 2 for count 5-6, etc.
+        let linesBefore = (count - 1) / 2
+        let start = max(0, currentLineIndex - linesBefore)
         let end = min(lines.count, start + count)
         let adjustedStart = max(0, end - count)
 
         return (adjustedStart..<end).map { i in
-            IndexedLine(
+            let offset = i - currentLineIndex
+            let opacity: Double = switch abs(offset) {
+            case 0: currentBrightness
+            case 1: fadedBrightness + (currentBrightness - fadedBrightness) * 0.33
+            default: fadedBrightness
+            }
+
+            return IndexedLine(
                 line: lines[i],
-                offset: i - currentLineIndex
+                offset: offset,
+                opacity: opacity,
+                fontWeight: offset == 0 ? .semibold : .regular
             )
         }
     }
@@ -63,18 +98,8 @@ final class LyricsSyncEngine {
 struct IndexedLine: Identifiable {
     let line: LyricLine
     let offset: Int
+    let opacity: Double
+    let fontWeight: Font.Weight
 
     var id: UUID { line.id }
-
-    var opacity: Double {
-        switch abs(offset) {
-        case 0: return 1.0
-        case 1: return 0.6
-        default: return 0.35
-        }
-    }
-
-    var fontWeight: Font.Weight {
-        offset == 0 ? .semibold : .regular
-    }
 }

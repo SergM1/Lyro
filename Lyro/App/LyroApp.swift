@@ -9,7 +9,13 @@ struct LyroApp: App {
             Button("Toggle Overlay") {
                 appDelegate.toggleOverlay()
             }
-            .keyboardShortcut("l", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("Settings...") {
+                appDelegate.openSettings()
+            }
+            .keyboardShortcut(",", modifiers: [.command])
 
             Divider()
 
