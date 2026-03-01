@@ -7,7 +7,7 @@ A native macOS app that floats time-synced lyrics on top of every window (includ
 - **Language:** Swift 5.9+
 - **UI:** SwiftUI + AppKit (NSPanel for the floating window)
 - **Min deployment:** macOS 14.0 (Sonoma)
-- **Architecture:** MVVM with @Observable / @Published state
+- **Architecture:** Imperative data push via direct rootView assignment (not MVVM observation)
 - **External dependencies:** NONE. Pure Apple frameworks only.
 - **Build:** Xcode 16, Swift Package Manager
 
@@ -16,11 +16,12 @@ A native macOS app that floats time-synced lyrics on top of every window (includ
 Lyro/
   App/
     LyroApp.swift              // @main entry, menu bar setup, LSUIElement
-    AppDelegate.swift           // NSPanel creation, URL scheme handling
+    AppDelegate.swift           // NSPanel creation, URL scheme handling, 30fps timer
   Services/
     SpotifyService.swift         // AppleScript polling, track detection
     LyricsService.swift          // LRCLIB API calls
     LyricsSyncEngine.swift       // Timestamp matching, line selection
+    UpdateService.swift          // GitHub release update checking
   Models/
     Track.swift                  // Track name, artist, album, duration
     LyricLine.swift              // Timestamp + text for a single line
@@ -28,12 +29,15 @@ Lyro/
     AppSettings.swift            // User preferences (persisted)
   Views/
     OverlayView.swift            // Main floating lyrics SwiftUI view
+    OverlayHostingView.swift     // NSHostingView subclass: hitTest, drag, resize, hover
     SettingsView.swift           // Native settings window
     OnboardingView.swift         // First-launch flow
-    GrabHandleView.swift         // Corner + top edge interactive handles
   Utilities/
     LRCParser.swift              // Parse LRC timestamp format
-    NotificationHelper.swift     // macOS notification wrapper
+    HexColor.swift               // Color <-> hex string conversion
+    AdaptiveColorSampler.swift   // Screen color sampling for adaptive text
+scripts/
+  release.sh                     // Build, zip, create GitHub release
 ```
 
 ## Core Architecture
@@ -87,9 +91,10 @@ panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 ```
 
 ### Click-Through ("Hologram" Effect)
-- Lyric text views override `hitTest(_ point: NSPoint)` to return nil -> all clicks pass through
-- Corner grab handles (4 corners, ~12x12pt): do NOT override hitTest, capture mouse for resize
-- Top edge strip (full width, ~8pt): captures mouse for drag/reposition
+- OverlayHostingView (NSHostingView subclass) handles all interaction in AppKit
+- hitTest returns nil for text areas -> clicks pass through to apps behind
+- Corner grab handles (4 corners): capture mouse for resize
+- Top edge strip: captures mouse for drag/reposition
 - Pattern is identical to Safari Picture-in-Picture
 - NO keyboard modifiers needed (avoids Raycast/Option key conflicts)
 
@@ -99,7 +104,7 @@ panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 - Current line: opacity 1.0, slightly larger weight
 - Lines 1 away: opacity 0.6
 - Lines 2+ away: opacity 0.35
-- Transition: withAnimation(.easeInOut(duration: 0.3))
+- Transition: .animation(.easeInOut(duration: 0.25), value: indexedLine.offset)
 - Background: toggleable vibrancy blur (NSVisualEffectView) or semi-transparent dark tint
 - Grab handles: nearly invisible, opacity 0 -> 0.3 on hover
 
@@ -145,22 +150,24 @@ Settings window: native macOS-style, accessible from menu bar icon.
 - Network (outgoing): for API calls (automatic with App Sandbox)
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
-## Implementation Phases
-1. **Core Loop:** SpotifyService + LyricsService (LRCLIB only) + LyricsSyncEngine + basic OverlayView. Just get lyrics floating on screen.
-2. **Overlay Polish:** NSPanel click-through, grab handles, vibrancy/tint background, line opacity animations.
-3. **Settings + Menu Bar:** Settings window, @AppStorage, menu bar icon.
-4. **Onboarding + Distribution:** First-launch flow, URL scheme, Launch at Login (SMAppService), GitHub release.
-
 ## Build & Distribution
-- Git from day one, private repo during dev
+- Current version: **1.0.3**
+- Repo: `github.com/SergM1/Lyro` (public)
 - Unsigned build (no Apple Developer Program). Users bypass Gatekeeper via "Open Anyway"
 - Distribute via GitHub Releases as .zip with .app bundle
-- Open source after v1 is stable
+- Release script: `./scripts/release.sh <version>` — builds, zips, creates GitHub release
+- Version bump: update all 6 `MARKETING_VERSION` entries in `Lyro.xcodeproj/project.pbxproj`
 
 ## Coding Style
 - Use Swift concurrency (async/await) for all network calls
-- Use @Observable (macOS 14+) for view models where possible
+- OverlayView is a plain struct — NO @Observable, @ObservedObject, or @EnvironmentObject. Data pushed via direct rootView assignment from AppDelegate's 30fps timer.
+- SwiftUI observation is unreliable in borderless NSPanel outside scene graph. Only use direct rootView assignment.
 - Keep files focused: one type per file
 - No third-party dependencies
 - Test AppleScript integration manually (not unit-testable)
 - Use os.Logger for debug logging
+
+## Animation Pitfalls
+- Opacity in OverlayView MUST be inside `foregroundStyle(textColor.opacity(...))`, not a separate `.opacity()` modifier
+- Do NOT use `.transaction { t in t.animation = nil }` — it kills opacity transitions. `.font()` isn't animatable anyway, so it's unnecessary.
+- OverlayView uses GeometryReader for dimensions (fixes grab handle lag during resize)
