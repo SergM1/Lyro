@@ -50,6 +50,12 @@ final class SpotifyService {
         timer.resume()
     }
 
+    private let numberFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
+
     private func poll() {
         let script = """
         if application "Spotify" is running then
@@ -108,8 +114,10 @@ final class SpotifyService {
         let name = parts[0]
         let artist = parts[1]
         let album = parts[2]
-        let durationMs = Double(parts[3]) ?? 0
-        let position = Double(parts[4]) ?? 0
+        
+        // Use NumberFormatter for locale-aware parsing (e.g. handles comma vs dot)
+        let durationMs = numberFormatter.number(from: parts[3])?.doubleValue ?? 0
+        let position = numberFormatter.number(from: parts[4])?.doubleValue ?? 0
         let state = parts[5]
         let nowPlaying = state == "playing"
 
