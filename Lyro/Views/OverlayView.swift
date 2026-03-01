@@ -49,17 +49,13 @@ struct OverlayView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.center)
                             .overlay {
-                                // Font/layout: no animation (snaps instantly on resize)
                                 Text(displayText)
                                     .font(.system(size: fontSize, weight: indexedLine.fontWeight))
-                                    .foregroundStyle(textColor)
+                                    .foregroundStyle(textColor.opacity(indexedLine.opacity))
                                     .shadow(color: shadowColor.opacity(0.8), radius: 2, x: 0, y: 1)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .multilineTextAlignment(.center)
-                                    .transaction { t in t.animation = nil }
                             }
-                            // Opacity fade: animated when current line changes
-                            .opacity(indexedLine.opacity)
                             .animation(.easeInOut(duration: 0.25), value: indexedLine.offset)
                     }
                 }
