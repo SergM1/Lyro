@@ -5,51 +5,65 @@ import os
 final class LyricsService {
     private let logger = Logger(subsystem: "smlsv.Lyro", category: "LyricsService")
 
-    var currentResult: LyricsResult?
-    var isFetching: Bool = false
+    private(set) var currentResult: LyricsResult?
+    private(set) var isFetching: Bool = false
+    /// LRCLIB couldn't be reached during the last search, so there may be more lyrics than were found.
+    private(set) var searchFailed = false
 
+    private let memory: SongMemory
+    private let ask: (LRCLIBQuery) async -> [LRCLIBResult]?
+
+    private var search: LyricsSearch?
     private var cachedTrackKey: String?
     /// The track asked for last. A slower search for an earlier track must not replace its lyrics.
     private var requestedTrackKey: String?
+    /// What was rejected before the last rejection, for undoing it.
+    private var rejectedBefore: Set<Int>?
+
+    init(
+        memory: SongMemory = SongMemory(),
+        ask: @escaping (LRCLIBQuery) async -> [LRCLIBResult]? = LRCLIBClient.search
+    ) {
+        self.memory = memory
+        self.ask = ask
+    }
 
     func fetchLyrics(for track: Track) async {
-        let key = "\(track.name)|\(track.artist)"
+        let key = SongMemory.key(for: track)
         requestedTrackKey = key
         if key == cachedTrackKey {
             isFetching = false
             return
         }
 
-        isFetching = true
-
         logger.info("Fetching lyrics for: \(track.name) - \(track.artist)")
+        rejectedBefore = nil
+        await run(LyricsSearch(track: track, rejected: memory.rejectedLyrics(for: track)))
+    }
 
-        // Build search queries in priority order
-        let queries = buildSearchQueries(track: track)
+    /// Asks LRCLIB until there are lyrics that can't be beaten, else uses the best of all results.
+    private func run(_ newSearch: LyricsSearch) async {
+        var search = newSearch
+        let key = SongMemory.key(for: search.track)
+        isFetching = true
+        searchFailed = false
 
-        // Keep searching until there are synced lyrics of the right length, else use the best of all results
-        var found: [LRCLIBResult] = []
-        for query in queries {
-            let entries = await searchLRCLIB(query: query)
+        while let query = search.nextQuery {
+            let entries = await ask(query)
             guard requestedTrackKey == key else { return }
-            logger.info("\(entries.count) results via query: \(query.description)")
-
-            found += entries.filter {
-                LyricsMatcher.isTrustworthy($0, for: track, titleOnly: query.artistName == nil)
-            }
-            if let best = LyricsMatcher.best(of: found, for: track), LyricsMatcher.isIdeal(best, for: track) {
-                break
-            }
+            if entries == nil { searchFailed = true }
+            search.add(entries ?? [])
         }
 
-        currentResult = LyricsMatcher.best(of: found, for: track).map { makeResult(from: $0, track: track) }
+        self.search = search
+        currentResult = search.best.map { makeResult(from: $0, track: search.track) }
         cachedTrackKey = key
         isFetching = false
 
         if let currentResult {
             logger.info("Got \(currentResult.lines.count) lines, synced=\(currentResult.isSynced)")
         } else {
-            logger.info("No lyrics found for: \(track.name) - \(track.artist)")
+            logger.info("No lyrics found for: \(search.track.name) - \(search.track.artist)")
         }
     }
 
@@ -58,104 +72,81 @@ final class LyricsService {
         let lines = isSynced
             ? LRCParser.parse(entry.syncedLyrics ?? "")
             : (entry.plainLyrics ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
                 .components(separatedBy: .newlines)
                 .map { LyricLine(timestamp: 0, text: $0) }
         return LyricsResult(
             lines: lines,
             isSynced: isSynced,
             trackName: track.name,
-            artistName: track.artist
+            artistName: track.artist,
+            entry: entry
         )
     }
 
     func clearCache() {
         cachedTrackKey = nil
         requestedTrackKey = nil
+        search = nil
+        rejectedBefore = nil
         currentResult = nil
         isFetching = false
     }
 
-    // MARK: - Search queries
+    // MARK: - Wrong lyrics
 
-    private struct SearchQuery: CustomStringConvertible {
-        let trackName: String
-        let artistName: String?
-        let albumName: String?
-
-        var description: String {
-            var parts = [trackName]
-            if let a = artistName { parts.append("artist=\(a)") }
-            if let al = albumName { parts.append("album=\(al)") }
-            return parts.joined(separator: ", ")
-        }
+    /// The user said every lyrics Lyro found for this song is wrong.
+    var hasRejectedEverything: Bool {
+        !isFetching && currentResult == nil && !(search?.rejected.isEmpty ?? true)
     }
 
-    private func buildSearchQueries(track: Track) -> [SearchQuery] {
-        var queries: [SearchQuery] = []
-
-        // 1. Full: track + artist + album
-        queries.append(SearchQuery(
-            trackName: track.name,
-            artistName: track.artist,
-            albumName: track.album
-        ))
-
-        // 2. Without album: track + artist
-        queries.append(SearchQuery(
-            trackName: track.name,
-            artistName: track.artist,
-            albumName: nil
-        ))
-
-        // 3. Cleaned track name + artist (remove parenthesized/bracketed suffixes)
-        let cleaned = LyricsMatcher.cleanTrackName(track.name)
-        if cleaned != track.name {
-            queries.append(SearchQuery(
-                trackName: cleaned,
-                artistName: track.artist,
-                albumName: nil
-            ))
-        }
-
-        // 4. Track name alone
-        queries.append(SearchQuery(
-            trackName: track.name,
-            artistName: nil,
-            albumName: nil
-        ))
-
-        return queries
+    /// Never shows the current lyrics for this song again, and looks for the next best.
+    func rejectCurrentLyrics() async {
+        guard !isFetching, var search, let entry = currentResult?.entry else { return }
+        rejectedBefore = search.rejected
+        search.reject(entry)
+        memory.setRejectedLyrics(search.rejected, for: search.track)
+        await run(search)
     }
 
-    // MARK: - LRCLIB API
+    /// Brings back the lyrics that were rejected last.
+    func undoRejection() async {
+        guard let rejectedBefore else { return }
+        self.rejectedBefore = nil
+        await setRejected(rejectedBefore)
+    }
 
-    private func searchLRCLIB(query: SearchQuery) async -> [LRCLIBResult] {
-        var components = URLComponents(string: "https://lrclib.net/api/search")!
-        var items = [URLQueryItem(name: "track_name", value: query.trackName)]
-        if let artist = query.artistName {
-            items.append(URLQueryItem(name: "artist_name", value: artist))
-        }
-        if let album = query.albumName {
-            items.append(URLQueryItem(name: "album_name", value: album))
-        }
-        components.queryItems = items
+    /// Starts over with this song, as if nothing had been rejected.
+    func forgetRejections() async {
+        await setRejected([])
+    }
 
-        guard let url = components.url else { return [] }
+    private func setRejected(_ ids: Set<Int>) async {
+        guard !isFetching, var search else { return }
+        search.setRejected(ids)
+        memory.setRejectedLyrics(ids, for: search.track)
+        await run(search)
+    }
 
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 10
-            let (data, response) = try await URLSession.shared.data(for: request)
+    // MARK: - Pace of lyrics without timings
 
-            guard let httpResponse = response as? HTTPURLResponse,
-                  httpResponse.statusCode == 200 else {
-                return []
-            }
+    /// Guessed times for the current lyrics, with the user's corrections.
+    func estimatedTimestamps() -> [TimeInterval] {
+        guard let currentResult, let search else { return [] }
+        return LyricsPacing.timestamps(
+            for: currentResult.lines.map(\.text),
+            duration: search.track.duration,
+            corrections: currentResult.entry.id.map { memory.corrections(for: search.track, lyricsID: $0) } ?? []
+        )
+    }
 
-            return try JSONDecoder().decode([LRCLIBResult].self, from: data)
-        } catch {
-            logger.error("LRCLIB fetch failed: \(error)")
-            return []
-        }
+    /// The user hears `line` at `time`.
+    func correctPace(line: Int, at time: TimeInterval) {
+        guard let search, let id = currentResult?.entry.id else { return }
+        let corrections = memory.corrections(for: search.track, lyricsID: id)
+        memory.setCorrections(
+            LyricsPacing.adding(.init(time: time, line: line), to: corrections),
+            for: search.track, lyricsID: id
+        )
     }
 }

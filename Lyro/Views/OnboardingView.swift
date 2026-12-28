@@ -177,7 +177,7 @@ struct OnboardingView: View {
                 .font(.title)
                 .fontWeight(.semibold)
 
-            Text("Your lyrics will float on screen.\nDrag the corners to resize, drag the top edge to move.")
+            Text("Your lyrics will float on screen.\nRest the pointer on them to move, resize or hide them,\nor scroll to move through the song.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
 

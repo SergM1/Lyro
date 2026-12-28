@@ -1,5 +1,6 @@
-import SwiftUI
+import Combine
 import ServiceManagement
+import SwiftUI
 
 struct SettingsView: View {
     @AppStorage(SettingsKey.visibleLineCount) private var visibleLineCount: Int = 5
@@ -13,6 +14,8 @@ struct SettingsView: View {
     @State private var pickerColor: Color = .white
     @State private var showResetConfirmation = false
     @State private var showScreenRecordingAlert = false
+    @State private var shortcut = KeyShortcut.saved
+    @State private var passesClicksOn = ClickForwarder.isAllowed
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private var pauseBehavior: Binding<PauseBehavior> {
@@ -38,6 +41,28 @@ struct SettingsView: View {
                                 launchAtLogin = SMAppService.mainApp.status == .enabled
                             }
                         }
+
+                    LabeledContent("Show or Hide Lyrics") {
+                        ShortcutRecorderView(shortcut: $shortcut)
+                    }
+                    .onChange(of: shortcut) { _, newShortcut in
+                        KeyShortcut.saved = newShortcut
+                    }
+
+                    LabeledContent {
+                        if passesClicksOn {
+                            Text("Allowed")
+                        } else {
+                            Button("Allow…") { ClickForwarder.requestPermission() }
+                        }
+                    } label: {
+                        Text("Pass Clicks Through")
+                        Text("While the frame shows, a click on the lyrics goes to the app behind. Requires Accessibility permission. Without it, Lyro catches the first click and lets the next one through.")
+                    }
+                    // macOS doesn't say when permission is given
+                    .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+                        passesClicksOn = ClickForwarder.isAllowed
+                    }
                 }
 
                 Section("Appearance") {
@@ -69,7 +94,7 @@ struct SettingsView: View {
                         }
                     }
                     .onChange(of: adaptiveTextColor) { _, enabled in
-                        if enabled && !CGPreflightScreenCaptureAccess() {
+                        if enabled && !ScreenRecordingPermission.isAllowed {
                             adaptiveTextColor = false
                             showScreenRecordingAlert = true
                         }
@@ -109,15 +134,11 @@ struct SettingsView: View {
         } message: {
             Text("This will reset all settings to their default values. This cannot be undone.")
         }
-        .alert("Screen Recording Permission Required", isPresented: $showScreenRecordingAlert) {
-            Button("Open System Settings") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
+        .alert(ScreenRecordingPermission.title, isPresented: $showScreenRecordingAlert) {
+            Button("Open System Settings") { ScreenRecordingPermission.openSystemSettings() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Adaptive Text Color needs Screen Recording permission to see what's behind the lyrics overlay. Please enable it for Lyro in System Settings > Privacy & Security > Screen Recording, then try again.")
+            Text(ScreenRecordingPermission.explanation)
         }
     }
 
@@ -128,6 +149,8 @@ struct SettingsView: View {
         fadedLineBrightness = 0.4
         textColorHex = "#FFFFFF"
         adaptiveTextColor = false
+        shortcut = .standard
+        UserDefaults.standard.removeObject(forKey: SettingsKey.autoScroll)
 
         pickerColor = .white
     }

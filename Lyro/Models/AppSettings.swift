@@ -24,4 +24,8 @@ enum SettingsKey {
     static let textColorHex = "textColorHex"
     static let adaptiveTextColor = "adaptiveTextColor"
     static let onboardingCompleted = "onboardingCompleted"
+    static let shortcutKeyCode = "shortcutKeyCode"
+    static let shortcutModifiers = "shortcutModifiers"
+    static let autoScroll = "autoScroll"
+    static let clickNoticeShown = "clickNoticeShown"
 }

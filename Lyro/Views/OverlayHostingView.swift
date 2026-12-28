@@ -1,190 +1,191 @@
 import AppKit
 import SwiftUI
 
-final class OverlayHostingView: NSHostingView<OverlayView> {
+/// Hosts the lyrics, draws the frame around them, and turns the mouse into moves and resizes.
+/// Only gets mouse events while the frame shows: otherwise its window ignores the mouse.
+final class OverlayHostingView: NSView {
 
-    var isMouseInside = false
-    private(set) var isDragging = false
+    let lyrics = LyricsLayer()
+
+    /// Being moved or resized, or gliding into place afterwards.
+    private(set) var isBusy = false
+
+    var onMouseDown: (() -> Void)?
+    /// Pressed and released without moving. The event is the release.
+    var onClick: ((NSEvent) -> Void)?
+    var onScroll: ((NSEvent) -> Void)?
+    /// The window moved or changed size. Carries the spot it would glide to if let go now.
+    var onFrameChange: ((_ landing: NSRect?) -> Void)?
     var onDragEnd: (() -> Void)?
 
-    private let handleSize: CGFloat = 12
-    private let topStripHeight: CGFloat = 20  // covers 4pt padding + 12pt pill + buffer
-    private let topStripWidth: CGFloat = 80   // centered hit zone width
-    private let pillWidth: CGFloat = 60
-    private let pillHeight: CGFloat = 12
-    private let minWidth: CGFloat = 250
-    private let minHeight: CGFloat = 120
+    static let minSize = NSSize(width: 250, height: 120)
 
-    // CALayer-based grab handles (positioned via AppKit layout, not SwiftUI)
-    private var cornerLayers: [CALayer] = []
-    private var pillLayer: CALayer?
-    private var handleColor: NSColor = .white
+    private let edgeThickness: CGFloat = 8
+    private let cornerSize: CGFloat = 16
+    private let dragThreshold: CGFloat = 4
+    /// Let go closer to a screen edge than this and the lyrics glide to `edgeMargin` from it.
+    private let snapDistance: CGFloat = 40
+    private let edgeMargin: CGFloat = 16
 
-    private enum HitRegion {
-        case topEdge
-        case cornerTL, cornerTR, cornerBL, cornerBR
-        case none
+    private struct Edges: OptionSet {
+        let rawValue: Int
+        static let left = Edges(rawValue: 1)
+        static let right = Edges(rawValue: 2)
+        static let top = Edges(rawValue: 4)
+        static let bottom = Edges(rawValue: 8)
     }
 
-    private var activeRegion: HitRegion = .none
+    private var isFrameVisible = false
+    private var textColor: NSColor = .white
+    private let frameLayer = CALayer()
+    private let outlineLayer = CALayer()
+
+    private var isPressed = false
+    private var isDragging = false
+    private var dragEdges: Edges = []
     private var dragStartMouse: NSPoint = .zero
     private var dragStartFrame: NSRect = .zero
 
-    // MARK: - Handle layers
+    // MARK: - Frame
 
-    private func setupHandleLayers() {
-        guard cornerLayers.isEmpty, let layer = self.layer else { return }
-        for _ in 0..<4 {
-            let l = CALayer()
-            l.backgroundColor = NSColor.clear.cgColor
-            layer.addSublayer(l)
-            cornerLayers.append(l)
-        }
-        let pill = CALayer()
-        pill.backgroundColor = NSColor.clear.cgColor
-        pill.cornerRadius = pillHeight / 2
-        layer.addSublayer(pill)
-        pillLayer = pill
+    func setFrameVisible(_ visible: Bool) {
+        isFrameVisible = visible
+        updateFrameLayers(duration: 0.15)
     }
 
-    private func repositionHandleLayers() {
-        guard cornerLayers.count == 4 else { return }
+    func setTextColor(_ color: NSColor) {
+        guard color != textColor else { return }
+        textColor = color
+        updateFrameLayers(duration: 0)
+    }
+
+    private func updateFrameLayers(duration: CFTimeInterval) {
+        let isLight = Color(nsColor: textColor).luminance > 0.5
+        let isResizing = isDragging && !dragEdges.isEmpty
+        let line: NSColor = isResizing
+            ? .controlAccentColor
+            : isLight ? .white.withAlphaComponent(0.75) : .black.withAlphaComponent(0.5)
+        // A faint opposite line keeps the frame visible when the background matches it
+        let outline: NSColor = isLight ? .black.withAlphaComponent(0.35) : .white.withAlphaComponent(0.5)
+
         CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        let w = bounds.width
-        let h = bounds.height
-        cornerLayers[0].frame = CGRect(x: 0, y: 0, width: handleSize, height: handleSize)
-        cornerLayers[1].frame = CGRect(x: w - handleSize, y: 0, width: handleSize, height: handleSize)
-        cornerLayers[2].frame = CGRect(x: 0, y: h - handleSize, width: handleSize, height: handleSize)
-        cornerLayers[3].frame = CGRect(x: w - handleSize, y: h - handleSize, width: handleSize, height: handleSize)
-        pillLayer?.frame = CGRect(x: (w - pillWidth) / 2, y: 4, width: pillWidth, height: pillHeight)
+        CATransaction.setAnimationDuration(duration)
+        frameLayer.borderColor = line.cgColor
+        outlineLayer.borderColor = outline.cgColor
+        frameLayer.opacity = isFrameVisible ? 1 : 0
+        outlineLayer.opacity = isFrameVisible ? 1 : 0
         CATransaction.commit()
     }
 
     override func layout() {
         super.layout()
-        setupHandleLayers()
-        repositionHandleLayers()
-    }
-
-    func updateHandleVisibility(isHovering: Bool, color: NSColor) {
-        handleColor = color
-        let alpha: CGFloat = isHovering ? 0.4 : 0
+        guard let layer else { return }
         CATransaction.begin()
-        CATransaction.setAnimationDuration(0.2)
-        for l in cornerLayers {
-            l.backgroundColor = color.withAlphaComponent(alpha).cgColor
+        CATransaction.setDisableActions(true)
+        if frameLayer.superlayer == nil {
+            layer.addSublayer(lyrics)
+            for (sublayer, width, radius) in [(outlineLayer, 1.0, 12.0), (frameLayer, 1.5, 11.0)] {
+                sublayer.borderWidth = width
+                sublayer.cornerRadius = radius
+                sublayer.opacity = 0
+                layer.addSublayer(sublayer)
+            }
         }
-        pillLayer?.backgroundColor = color.withAlphaComponent(alpha).cgColor
+        lyrics.contentsScale = window?.backingScaleFactor ?? 2
+        lyrics.frame = bounds
+        outlineLayer.frame = bounds
+        frameLayer.frame = bounds.insetBy(dx: 1, dy: 1)
         CATransaction.commit()
     }
 
-    // MARK: - Hit testing
-    // NSHostingView.isFlipped == true → y=0 is at visual top, y increases downward
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityValue() -> Any? { lyrics.currentText }
+
+    // MARK: - Mouse
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        let region = hitRegion(at: local)
-        switch region {
-        case .none:
-            return nil
-        default:
-            return self
-        }
+        isFrameVisible && frame.contains(point) ? self : nil
     }
 
-    private func hitRegion(at point: NSPoint) -> HitRegion {
-        let w = bounds.width
-        let h = bounds.height
-
-        // Corners — flipped: top is y≈0, bottom is y≈h
-        if point.x <= handleSize && point.y <= handleSize { return .cornerTL }
-        if point.x >= w - handleSize && point.y <= handleSize { return .cornerTR }
-        if point.x <= handleSize && point.y >= h - handleSize { return .cornerBL }
-        if point.x >= w - handleSize && point.y >= h - handleSize { return .cornerBR }
-
-        // Top edge — centered region
-        let stripLeft = (w - topStripWidth) / 2
-        if point.y <= topStripHeight && point.x >= stripLeft && point.x <= stripLeft + topStripWidth {
-            return .topEdge
-        }
-
-        return .none
-    }
-
-    // MARK: - Mouse drag (reposition + resize)
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        guard let panel = window else { return }
-        isDragging = true
-        let localPt = convert(event.locationInWindow, from: nil)
-        activeRegion = hitRegion(at: localPt)
+        guard let window else { return }
+        onMouseDown?()
+        isPressed = true
         dragStartMouse = NSEvent.mouseLocation
-        dragStartFrame = panel.frame
+        dragStartFrame = window.frame
+        dragEdges = edges(at: dragStartMouse)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let panel = window else { return }
-        let currentMouse = NSEvent.mouseLocation
-        let dx = currentMouse.x - dragStartMouse.x
-        let dy = currentMouse.y - dragStartMouse.y
+        guard isPressed, let window else { return }
+        let mouse = NSEvent.mouseLocation
+        let dx = mouse.x - dragStartMouse.x
+        let dy = mouse.y - dragStartMouse.y
 
-        switch activeRegion {
-        case .topEdge:
-            panel.setFrameOrigin(NSPoint(
-                x: dragStartFrame.origin.x + dx,
-                y: dragStartFrame.origin.y + dy
-            ))
-
-        case .cornerBR:
-            let newW = max(minWidth, dragStartFrame.width + dx)
-            let newH = max(minHeight, dragStartFrame.height - dy)
-            panel.setFrame(NSRect(
-                x: dragStartFrame.origin.x,
-                y: dragStartFrame.origin.y + (dragStartFrame.height - newH),
-                width: newW,
-                height: newH
-            ), display: true)
-
-        case .cornerBL:
-            let newW = max(minWidth, dragStartFrame.width - dx)
-            let newH = max(minHeight, dragStartFrame.height - dy)
-            panel.setFrame(NSRect(
-                x: dragStartFrame.origin.x + (dragStartFrame.width - newW),
-                y: dragStartFrame.origin.y + (dragStartFrame.height - newH),
-                width: newW,
-                height: newH
-            ), display: true)
-
-        case .cornerTR:
-            let newW = max(minWidth, dragStartFrame.width + dx)
-            let newH = max(minHeight, dragStartFrame.height + dy)
-            panel.setFrame(NSRect(
-                x: dragStartFrame.origin.x,
-                y: dragStartFrame.origin.y,
-                width: newW,
-                height: newH
-            ), display: true)
-
-        case .cornerTL:
-            let newW = max(minWidth, dragStartFrame.width - dx)
-            let newH = max(minHeight, dragStartFrame.height + dy)
-            panel.setFrame(NSRect(
-                x: dragStartFrame.origin.x + (dragStartFrame.width - newW),
-                y: dragStartFrame.origin.y,
-                width: newW,
-                height: newH
-            ), display: true)
-
-        case .none:
-            break
+        if !isDragging {
+            guard hypot(dx, dy) >= dragThreshold else { return }
+            isDragging = true
+            isBusy = true
+            updateFrameLayers(duration: 0.1)
         }
-        repositionHandleLayers()
+
+        if dragEdges.isEmpty {
+            NSCursor.closedHand.set()
+            window.setFrameOrigin(NSPoint(x: dragStartFrame.minX + dx, y: dragStartFrame.minY + dy))
+            onFrameChange?(landingFrame(for: window.frame, mouse: mouse))
+        } else {
+            window.setFrame(resizedFrame(dx: dx, dy: dy), display: true)
+            onFrameChange?(nil)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard isPressed, let window else { return }
+        isPressed = false
+        guard isDragging else {
+            onClick?(event)
+            return
+        }
+        let wasMoved = dragEdges.isEmpty
         isDragging = false
-        activeRegion = .none
+        dragEdges = []
+        updateFrameLayers(duration: 0.15)
+
+        if wasMoved, let landing = landingFrame(for: window.frame, mouse: NSEvent.mouseLocation) {
+            glide(to: landing)
+        } else {
+            finishDrag()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) { onMouseDown?() }
+    override func rightMouseUp(with event: NSEvent) { onClick?(event) }
+    override func otherMouseDown(with event: NSEvent) { onMouseDown?() }
+    override func otherMouseUp(with event: NSEvent) { onClick?(event) }
+
+    override func scrollWheel(with event: NSEvent) { onScroll?(event) }
+
+    private func glide(to frame: NSRect) {
+        NSAnimationContext.runAnimationGroup { context in
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            context.duration = reduceMotion ? 0 : 0.28
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            window?.animator().setFrame(frame, display: true)
+        } completionHandler: { [weak self] in
+            self?.finishDrag()
+        }
+    }
+
+    private func finishDrag() {
+        isBusy = false
         persistFrame()
         onDragEnd?()
     }
@@ -198,23 +199,83 @@ final class OverlayHostingView: NSHostingView<OverlayView> {
         defaults.set(frame.height, forKey: SettingsKey.overlayHeight)
     }
 
-    // MARK: - Region queries (used by AppDelegate's event monitors)
+    // MARK: - Geometry (screen coordinates: y increases upward)
 
-    func isInteractiveRegion(screenPoint: NSPoint) -> Bool {
-        guard let window else { return false }
-        let windowPt = window.convertPoint(fromScreen: screenPoint)
-        let localPt = convert(windowPt, from: nil)
-        return hitRegion(at: localPt) != .none
+    private func edges(at point: NSPoint) -> Edges {
+        guard let frame = window?.frame else { return [] }
+        let left = point.x - frame.minX, right = frame.maxX - point.x
+        let bottom = point.y - frame.minY, top = frame.maxY - point.y
+
+        // Near a corner, both of its edges count from further away
+        let isNearSide = min(left, right) < cornerSize, isNearEnd = min(top, bottom) < cornerSize
+        let reach = isNearSide && isNearEnd ? cornerSize : edgeThickness
+
+        var edges: Edges = []
+        if left < reach { edges.insert(.left) } else if right < reach { edges.insert(.right) }
+        if top < reach { edges.insert(.top) } else if bottom < reach { edges.insert(.bottom) }
+        return edges
     }
 
-    func cursorForScreenPoint(_ screenPoint: NSPoint) -> NSCursor? {
-        guard let window else { return nil }
-        let windowPt = window.convertPoint(fromScreen: screenPoint)
-        let localPt = convert(windowPt, from: nil)
-        switch hitRegion(at: localPt) {
-        case .topEdge: return .openHand
-        case .cornerTL, .cornerTR, .cornerBL, .cornerBR: return .crosshair
-        case .none: return nil
+    private func resizedFrame(dx: CGFloat, dy: CGFloat) -> NSRect {
+        var frame = dragStartFrame
+        if dragEdges.contains(.right) { frame.size.width = max(Self.minSize.width, frame.width + dx) }
+        if dragEdges.contains(.left) {
+            frame.size.width = max(Self.minSize.width, frame.width - dx)
+            frame.origin.x = dragStartFrame.maxX - frame.width
+        }
+        if dragEdges.contains(.top) { frame.size.height = max(Self.minSize.height, frame.height + dy) }
+        if dragEdges.contains(.bottom) {
+            frame.size.height = max(Self.minSize.height, frame.height - dy)
+            frame.origin.y = dragStartFrame.maxY - frame.height
+        }
+        return frame
+    }
+
+    /// Where the lyrics glide to when let go near a screen edge, or nil if they stay put.
+    private func landingFrame(for frame: NSRect, mouse: NSPoint) -> NSRect? {
+        let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? window?.screen
+        guard let area = screen?.visibleFrame else { return nil }
+        return Self.landingFrame(for: frame, in: area, distance: snapDistance, margin: edgeMargin)
+    }
+
+    nonisolated static func landingFrame(
+        for frame: NSRect, in area: NSRect, distance: CGFloat, margin: CGFloat
+    ) -> NSRect? {
+        var landing = frame
+        if frame.minX < area.minX + distance {
+            landing.origin.x = area.minX + margin
+        } else if frame.maxX > area.maxX - distance {
+            landing.origin.x = area.maxX - margin - frame.width
+        }
+        if frame.maxY > area.maxY - distance {
+            landing.origin.y = area.maxY - margin - frame.height
+        } else if frame.minY < area.minY + distance {
+            landing.origin.y = area.minY + margin
+        }
+        return landing == frame ? nil : landing
+    }
+
+    func cursor(at point: NSPoint) -> NSCursor {
+        let edges = edges(at: point)
+        if edges.isEmpty { return .openHand }
+        if #available(macOS 15.0, *) {
+            let position: NSCursor.FrameResizePosition = switch edges {
+            case [.left, .top]: .topLeft
+            case [.right, .top]: .topRight
+            case [.left, .bottom]: .bottomLeft
+            case [.right, .bottom]: .bottomRight
+            case .left: .left
+            case .right: .right
+            case .top: .top
+            default: .bottom
+            }
+            return .frameResize(position: position, directions: .all)
+        }
+        // macOS 14 has no public diagonal cursor
+        switch edges {
+        case .left, .right: return .resizeLeftRight
+        case .top, .bottom: return .resizeUpDown
+        default: return .crosshair
         }
     }
 }
