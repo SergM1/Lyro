@@ -160,7 +160,7 @@ Settings window: native macOS-style, accessible from menu bar icon.
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
 ## Build & Distribution
-- Current version: **1.0.3**
+- Current version: **1.1.0**
 - Repo: `github.com/SergM1/Lyro` (public)
 - Unsigned build (no Apple Developer Program). Users bypass Gatekeeper via "Open Anyway"
 - Distribute via GitHub Releases as .zip with .app bundle
