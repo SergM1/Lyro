@@ -200,7 +200,7 @@ Settings window: native macOS-style, accessible from menu bar icon.
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
 ## Build & Distribution
-- Current version: **1.2.0**
+- Current version: **1.2.1**
 - Repo: `github.com/SergM1/Lyro` (public)
 - Unsigned build (no Apple Developer Program). Users bypass Gatekeeper via "Open Anyway"
 - Distribute via GitHub Releases as .zip with .app bundle
@@ -219,7 +219,7 @@ Settings window: native macOS-style, accessible from menu bar icon.
 ## Animation and Energy Pitfalls
 - Don't render the moving lyrics with SwiftUI: laying out and redrawing text 120 times a second cost about 5x more CPU than moving ready-made pictures
 - A line's rows are chosen once, at its boldest (`LyricsLayer.wrap`). Never wrap again when the weight changes: words would jump to another row in the middle of the animation
-- Boldness grows with the movement, so the two changing lines are redrawn on the way. Draw in the screen's own pixel format: converting costs more than drawing
+- Boldness grows with the movement, so the two changing lines are redrawn on the way, one per frame in turns. Draw in the screen's own pixel format: converting costs more than drawing
 - In `LyricsLayer`, change layers only inside a CATransaction with actions disabled. Otherwise replaced lines fade out over the new ones
 - `NSShadow` offset and blur are in pixels, not points: multiply by `contentsScale`
 - Keep the display link paused while nothing moves

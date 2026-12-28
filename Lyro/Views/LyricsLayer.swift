@@ -105,9 +105,10 @@ final class LyricsLayer: CALayer {
             lineHeight: height(of: -1)
         )
         let top = bounds.midY - column.middle(at: content.position - Double(first))
+        let redrawn = lineToRedraw(in: first...last)
 
         for index in first...last {
-            let picture = picture(at: index)
+            let picture = picture(at: index, redraw: redrawn == nil || redrawn == index)
             place(picture.layer, top: top + column.tops[index - first])
             picture.layer.opacity = Float(style.opacity(
                 distance: Double(index) - content.position,
@@ -135,9 +136,20 @@ final class LyricsLayer: CALayer {
 
     // MARK: - Pictures
 
-    private func picture(at index: Int) -> Picture {
+    /// While moving, the lines that change boldness take turns, so no frame has to draw two of them.
+    /// Nil means all of them, once the lines are in place.
+    private func lineToRedraw(in range: ClosedRange<Int>) -> Int? {
+        guard content.position != content.position.rounded() else { return nil }
+        func change(_ index: Int) -> CGFloat {
+            guard let drawn = pictures[index]?.weight else { return 0 }
+            return abs(drawn - weight(at: index))
+        }
+        return range.max { change($0) < change($1) }
+    }
+
+    private func picture(at index: Int, redraw: Bool) -> Picture {
         let weight = weight(at: index)
-        if let picture = pictures[index], picture.weight == weight { return picture }
+        if let picture = pictures[index], picture.weight == weight || !redraw { return picture }
 
         var picture = pictures[index] ?? Picture()
         picture.weight = weight
