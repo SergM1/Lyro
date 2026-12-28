@@ -101,11 +101,11 @@ gh release create "$TAG" "$ZIP_PATH" \
 1. Download **$ZIP_NAME** below
 2. Unzip and drag **Lyro.app** to your Applications folder
 3. Right-click → Open (first launch only, to bypass Gatekeeper)
-4. Grant Accessibility and Automation (Spotify) permissions when prompted
+4. Grant Accessibility and Automation (Spotify or Music) permissions when prompted
 
 ### Requirements
 - macOS 14.0 (Sonoma) or later
-- Spotify desktop app
+- Spotify desktop app or Apple Music
 EOF
 )"
 
