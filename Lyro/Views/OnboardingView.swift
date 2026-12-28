@@ -6,8 +6,9 @@ struct OnboardingView: View {
     @State private var automationGranted = false
     @State private var automationCheckTimer: Timer?
     @State private var automationWaitElapsed: TimeInterval = 0
-    @State private var spotifyPlaying = false
-    @State private var spotifyCheckTimer: Timer?
+    @State private var isAnyPlayerRunning = false
+    @State private var playingPlayer: MusicPlayer?
+    @State private var playerCheckTimer: Timer?
 
     var onComplete: () -> Void
 
@@ -30,7 +31,7 @@ struct OnboardingView: View {
                 switch currentStep {
                 case 0: welcomeStep
                 case 1: automationStep
-                case 2: spotifyStep
+                case 2: playerStep
                 case 3: allSetStep
                 default: EmptyView()
                 }
@@ -42,7 +43,7 @@ struct OnboardingView: View {
         .frame(width: 480, height: 360)
         .onDisappear {
             automationCheckTimer?.invalidate()
-            spotifyCheckTimer?.invalidate()
+            playerCheckTimer?.invalidate()
         }
     }
 
@@ -84,7 +85,7 @@ struct OnboardingView: View {
                 .font(.title2)
                 .fontWeight(.semibold)
 
-            Text("Lyro needs permission to talk to Spotify\nso it can read the currently playing track.")
+            Text("Open Spotify or Apple Music, then let Lyro talk to it\nso it can read the currently playing track.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
 
@@ -94,10 +95,11 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .disabled(!isAnyPlayerRunning)
 
                 if automationWaitElapsed >= 10 {
                     VStack(spacing: 8) {
-                        Text("If you clicked \"Don't Allow\", go to\nSystem Settings > Privacy & Security > Automation\nand enable Spotify for Lyro.")
+                        Text("If you clicked \"Don't Allow\", go to\nSystem Settings > Privacy & Security > Automation\nand enable your music app for Lyro.")
                             .font(.caption)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
@@ -115,7 +117,7 @@ struct OnboardingView: View {
             Button("Continue") {
                 automationCheckTimer?.invalidate()
                 withAnimation { currentStep = 2 }
-                startSpotifyCheck()
+                startPlayerCheck()
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -124,41 +126,41 @@ struct OnboardingView: View {
         .padding(.horizontal, 40)
     }
 
-    // MARK: - Step 3: Spotify Check
+    // MARK: - Step 3: Player Check
 
-    private var spotifyStep: some View {
+    private var playerStep: some View {
         VStack(spacing: 20) {
-            Image(systemName: spotifyPlaying ? "checkmark.circle.fill" : "play.circle")
+            Image(systemName: playingPlayer != nil ? "checkmark.circle.fill" : "play.circle")
                 .font(.system(size: 48))
-                .foregroundStyle(spotifyPlaying ? .green : .blue)
+                .foregroundStyle(playingPlayer != nil ? .green : .blue)
 
             Text("Play Something")
                 .font(.title2)
                 .fontWeight(.semibold)
 
-            Text("Open Spotify and play a song.\nLyro will detect it automatically.")
+            Text("Play a song in Spotify or Apple Music.\nLyro will detect it automatically.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
 
-            if spotifyPlaying {
-                Text("Spotify is playing!")
+            if let playingPlayer {
+                Text("\(playingPlayer.displayName) is playing!")
                     .foregroundStyle(.green)
                     .fontWeight(.medium)
             } else {
                 ProgressView()
                     .controlSize(.small)
-                Text("Waiting for Spotify...")
+                Text("Waiting for music...")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Button("Continue") {
-                spotifyCheckTimer?.invalidate()
+                playerCheckTimer?.invalidate()
                 withAnimation { currentStep = 3 }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!spotifyPlaying)
+            .disabled(playingPlayer == nil)
         }
         .padding(.horizontal, 40)
     }
@@ -191,16 +193,7 @@ struct OnboardingView: View {
     // MARK: - Automation check
 
     private func triggerAutomationPrompt() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let script = NSAppleScript(source: "tell application \"Spotify\" to name")
-            var error: NSDictionary?
-            _ = script?.executeAndReturnError(&error)
-            DispatchQueue.main.async {
-                if error == nil {
-                    automationGranted = true
-                }
-            }
-        }
+        updateAutomationPermission(prompt: true)
     }
 
     private func startAutomationCheck() {
@@ -209,46 +202,42 @@ struct OnboardingView: View {
             automationWaitElapsed += 1
             checkAutomationPermission()
         }
+        checkAutomationPermission()
     }
 
     private func checkAutomationPermission() {
+        updateAutomationPermission(prompt: false)
+    }
+
+    /// One allowed player is enough to continue. macOS asks about the other the first time Lyro reads it.
+    private func updateAutomationPermission(prompt: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let script = NSAppleScript(source: "tell application \"Spotify\" to name")
-            var error: NSDictionary?
-            _ = script?.executeAndReturnError(&error)
+            let running = MusicPlayer.allCases.filter(\.isRunning)
+            let granted = running.contains { $0.hasAutomationPermission(prompt: prompt) }
             DispatchQueue.main.async {
-                if error == nil {
+                isAnyPlayerRunning = !running.isEmpty
+                if granted {
                     automationGranted = true
                 }
             }
         }
     }
 
-    // MARK: - Spotify check
+    // MARK: - Player check
 
-    private func startSpotifyCheck() {
-        spotifyCheckTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            checkSpotifyPlaying()
+    private func startPlayerCheck() {
+        playerCheckTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            checkPlayerPlaying()
         }
-        checkSpotifyPlaying()
+        checkPlayerPlaying()
     }
 
-    private func checkSpotifyPlaying() {
+    private func checkPlayerPlaying() {
         DispatchQueue.global(qos: .userInitiated).async {
-            let script = NSAppleScript(source: """
-                tell application "System Events"
-                    if not (exists process "Spotify") then return "not_running"
-                end tell
-                tell application "Spotify"
-                    if player state is playing then return "playing"
-                    return "paused"
-                end tell
-                """)
-            var error: NSDictionary?
-            let result = script?.executeAndReturnError(&error)
+            let playing = MusicPlayer.allCases.first { $0.readSnapshot()?.isPlaying == true }
             DispatchQueue.main.async {
-                if let value = result?.stringValue, value == "playing" {
-                    spotifyPlaying = true
+                if let playing {
+                    playingPlayer = playing
                 }
             }
         }

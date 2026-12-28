@@ -5,7 +5,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Lyro needs to communicate with Spotify to display lyrics for the currently playing track.</string>
+	<string>Lyro needs to communicate with Spotify and Apple Music to display lyrics for the currently playing track.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

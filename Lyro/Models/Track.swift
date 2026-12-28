@@ -1,6 +1,6 @@
 import Foundation
 
-struct Track: Equatable {
+nonisolated struct Track: Equatable {
     let name: String
     let artist: String
     let album: String

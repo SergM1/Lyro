@@ -1,0 +1,111 @@
+import Foundation
+import AppKit
+import os
+
+@Observable
+final class PlayerService {
+    private let logger = Logger(subsystem: "smlsv.Lyro", category: "PlayerService")
+
+    var currentTrack: Track?
+    var playerPosition: TimeInterval = 0
+    var isPlaying: Bool = false
+
+    private(set) var lastPollTime: Date = .now
+    private var pollTimer: DispatchSourceTimer?
+    private let pollQueue = DispatchQueue(label: "smlsv.Lyro.PlayerPoll", qos: .utility)
+
+    /// The player whose lyrics are showing. Only touched on `pollQueue`.
+    private var followedPlayer: MusicPlayer?
+
+    /// Called on the main queue after each successful poll.
+    var onPollUpdate: (() -> Void)?
+
+    var interpolatedPosition: TimeInterval {
+        guard isPlaying else { return playerPosition }
+        return playerPosition + Date().timeIntervalSince(lastPollTime)
+    }
+
+    func startPolling() {
+        guard pollTimer == nil else { return }
+        logger.info("Starting player polling")
+        // Off the main thread: the first read of a player can block on macOS's permission prompt
+        pollQueue.async { [weak self] in
+            self?.poll()
+        }
+        schedulePoll()
+    }
+
+    func stopPolling() {
+        pollTimer?.cancel()
+        pollTimer = nil
+    }
+
+    private func schedulePoll() {
+        let timer = DispatchSource.makeTimerSource(queue: pollQueue)
+        let interval: TimeInterval = isPlaying ? 1.0 : 5.0
+        timer.schedule(deadline: .now() + interval, leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            self?.poll()
+            DispatchQueue.main.async {
+                self?.schedulePoll()
+            }
+        }
+        pollTimer?.cancel()
+        pollTimer = timer
+        timer.resume()
+    }
+
+    /// Picks the player to show: the followed one while it plays, else any that is playing,
+    /// else a paused one (the followed one first).
+    nonisolated static func selectSnapshot(
+        following followed: MusicPlayer?,
+        read: (MusicPlayer) -> PlayerSnapshot?
+    ) -> PlayerSnapshot? {
+        let others = MusicPlayer.allCases.filter { $0 != followed }
+        var paused: PlayerSnapshot?
+
+        for player in [followed].compactMap({ $0 }) + others {
+            guard let snapshot = read(player) else { continue }
+            if snapshot.isPlaying { return snapshot }
+            paused = paused ?? snapshot
+        }
+        return paused
+    }
+
+    private func poll() {
+        let snapshot = Self.selectSnapshot(following: followedPlayer) { $0.readSnapshot() }
+
+        if let snapshot, snapshot.player != followedPlayer {
+            logger.info("Following \(snapshot.player.displayName, privacy: .public)")
+            followedPlayer = snapshot.player
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+
+            guard let snapshot else {
+                self.isPlaying = false
+                self.currentTrack = nil
+                self.onPollUpdate?()
+                return
+            }
+
+            let wasPlaying = self.isPlaying
+            self.isPlaying = snapshot.isPlaying
+            self.playerPosition = snapshot.position
+            self.lastPollTime = Date()
+
+            if !snapshot.track.isSameTrack(as: self.currentTrack) {
+                self.logger.info("Track changed: \(snapshot.track.name) by \(snapshot.track.artist)")
+                self.currentTrack = snapshot.track
+            }
+
+            self.onPollUpdate?()
+
+            // Reschedule if play state changed (to switch between 1s and 5s)
+            if wasPlaying != snapshot.isPlaying {
+                self.schedulePoll()
+            }
+        }
+    }
+}

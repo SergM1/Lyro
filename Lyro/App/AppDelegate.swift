@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var overlayPanel: NSPanel?
     private var hostingView: OverlayHostingView?
 
-    let spotifyService = SpotifyService()
+    let playerService = PlayerService()
     let lyricsService = LyricsService()
     let syncEngine = LyricsSyncEngine()
 
@@ -68,10 +68,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startNormal() {
         createOverlayPanel()
 
-        spotifyService.onPollUpdate = { [weak self] in
+        playerService.onPollUpdate = { [weak self] in
             self?.handlePollUpdate()
         }
-        spotifyService.startPolling()
+        playerService.startPolling()
 
         adaptiveColorObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -220,7 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handlePollUpdate() {
         guard !isOverlayHidden else { return }
 
-        if let track = spotifyService.currentTrack {
+        if let track = playerService.currentTrack {
             let key = "\(track.name)|\(track.artist)"
 
             if syncEngine.lines.isEmpty && !lyricsService.isFetching && lastTrackKey != nil {
@@ -238,9 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            if spotifyService.isPlaying {
+            if playerService.isPlaying {
                 // Sync position from latest poll and refresh if line changed
-                let changed = syncEngine.update(position: spotifyService.interpolatedPosition)
+                let changed = syncEngine.update(position: playerService.interpolatedPosition)
                 if changed {
                     refreshOverlay()
                 }
@@ -290,11 +290,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleNextLineChange() {
         cancelLineTimer()
 
-        guard spotifyService.isPlaying else { return }
+        guard playerService.isPlaying else { return }
 
         guard let delay = syncEngine.timeUntilNextLine(
-            position: spotifyService.playerPosition,
-            sampledAt: spotifyService.lastPollTime
+            position: playerService.playerPosition,
+            sampledAt: playerService.lastPollTime
         ) else { return }
 
         let timer = DispatchSource.makeTimerSource(queue: .main)
@@ -307,9 +307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleLineTimerFire() {
-        guard !isOverlayHidden, spotifyService.isPlaying else { return }
+        guard !isOverlayHidden, playerService.isPlaying else { return }
 
-        let changed = syncEngine.update(position: spotifyService.interpolatedPosition)
+        let changed = syncEngine.update(position: playerService.interpolatedPosition)
         if changed {
             refreshOverlay()
         }
@@ -569,7 +569,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Lifecycle
 
     func applicationWillTerminate(_ notification: Notification) {
-        spotifyService.stopPolling()
+        playerService.stopPolling()
         cancelLineTimer()
         stopAdaptiveColorSampling()
         if let obs = adaptiveColorObserver {

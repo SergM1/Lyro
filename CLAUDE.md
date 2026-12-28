@@ -1,7 +1,7 @@
 # Lyro - Floating Lyrics for Your Desktop
 
 ## What is Lyro?
-A native macOS app that floats time-synced lyrics on top of every window (including fullscreen). It syncs with Spotify in real time. Think Apple Music lyrics, ripped out and floating over your code editor. Works with English, Russian, and any language.
+A native macOS app that floats time-synced lyrics on top of every window (including fullscreen). It syncs with Spotify and Apple Music in real time. Think Apple Music lyrics, ripped out and floating over your code editor. Works with English, Russian, and any language.
 
 ## Tech Stack
 - **Language:** Swift 5.9+
@@ -18,14 +18,18 @@ Lyro/
     LyroApp.swift              // @main entry, menu bar setup, LSUIElement
     AppDelegate.swift           // NSPanel creation, URL scheme handling, 30fps timer
   Services/
-    SpotifyService.swift         // AppleScript polling, track detection
+    PlayerService.swift          // Polling, choosing which player to follow, track detection
+    MusicPlayer.swift            // Spotify / Apple Music: AppleScript reading, permission check
     LyricsService.swift          // LRCLIB API calls
+    LyricsMatcher.swift          // Picks the right LRCLIB result: synced, song length, title
     LyricsSyncEngine.swift       // Timestamp matching, line selection
     UpdateService.swift          // GitHub release update checking
   Models/
     Track.swift                  // Track name, artist, album, duration
+    PlayerSnapshot.swift         // Player, track, position, play state at one poll
     LyricLine.swift              // Timestamp + text for a single line
     LyricsResult.swift           // Array of LyricLine + metadata
+    LRCLIBResult.swift           // One LRCLIB search result
     AppSettings.swift            // User preferences (persisted)
   Views/
     OverlayView.swift            // Main floating lyrics SwiftUI view
@@ -43,21 +47,26 @@ scripts/
 ## Core Architecture
 
 ### Data Flow
-SpotifyService (polls every 0.5s via AppleScript) -> detects track change -> LyricsService (fetches from LRCLIB) -> LyricsSyncEngine (binary search to match playback position to lyric line) -> OverlayView (renders visible lines with opacity)
+PlayerService (polls Spotify and Apple Music via AppleScript) -> detects track change -> LyricsService (fetches from LRCLIB) -> LyricsSyncEngine (binary search to match playback position to lyric line) -> OverlayView (renders visible lines with opacity)
 
-### SpotifyService
-- Polls Spotify via NSAppleScript every 0.5 seconds
-- Published properties: currentTrack (Track?), playerPosition (TimeInterval), isPlaying (Bool), isSpotifyRunning (Bool)
+### PlayerService
+- Polls via NSAppleScript every 1s while playing, every 5s otherwise
+- Player choice is automatic: stays with the followed player while it plays, else switches to one that is playing, else shows a paused one (`selectSnapshot`)
+- Published properties: currentTrack (Track?), playerPosition (TimeInterval), isPlaying (Bool)
 - When track changes (name + artist different), triggers LyricsService fetch
-- Timer pauses when Spotify is not running
-- AppleScript: `tell application "Spotify"` to get name, artist, album, duration, player position, player state
+
+### MusicPlayer
+- One case per supported app; same AppleScript for both: name, artist, album, duration, player position, player state
+- Spotify reports duration in milliseconds, Apple Music in seconds
+- Always check `isRunning` before compiling a script: AppleScript shows a "Where is Spotify?" dialog if the app isn't installed
 
 ### LyricsService
 - Fetch logic:
-  1. LRCLIB search: `GET https://lrclib.net/api/search?track_name={}&artist_name={}&album_name={}`
-  2. If syncedLyrics field exists -> parse LRC, return synced
-  3. If only plainLyrics -> return plain with no-sync flag
-  4. If nothing -> return nil, trigger "No lyrics found" notification
+  1. LRCLIB search: `GET https://lrclib.net/api/search?track_name={}&artist_name={}&album_name={}`, then with fewer fields: no album, cleaned title, title only
+  2. Stop at the first synced lyrics within 3s of the track's length
+  3. Otherwise use the best of everything found: synced before plain, then closest length
+  4. Title-only results must have the same title and length, since they can be another artist's song
+  5. If nothing -> return nil, trigger "No lyrics found" notification
 - Caches most recent result to avoid refetching same track
 - LRCLIB: no auth needed, no rate limit documented, ~3M lyrics, strong Russian coverage
 
@@ -137,8 +146,8 @@ Settings window: native macOS-style, accessible from menu bar icon.
 ## Error Handling
 | Scenario | Behavior |
 |----------|----------|
-| Spotify not running | Hide overlay, notification "Nothing playing" |
-| Spotify paused | Freeze on last line (default) or hide (configurable) |
+| No player running | Hide overlay, notification "Nothing playing" |
+| Player paused | Freeze on last line (default) or hide (configurable) |
 | No lyrics found | Hide overlay, notification "No lyrics for [track]" |
 | LRCLIB timeout/error | Show "No lyrics" notification |
 | Network offline | Show cached lyrics if available, else hide |
@@ -146,7 +155,7 @@ Settings window: native macOS-style, accessible from menu bar icon.
 
 ## Permissions Required
 - Accessibility: for floating overlay above all apps
-- Automation (Spotify): for AppleScript polling
+- Automation (Spotify and/or Music): for AppleScript polling, asked per app
 - Network (outgoing): for API calls (automatic with App Sandbox)
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
