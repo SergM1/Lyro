@@ -16,6 +16,13 @@ final class OverlayControls {
     var onReturn: (() -> Void)?
     var onAutoScroll: (() -> Void)?
     var onWrongLyrics: (() -> Void)?
+    /// The frame appeared.
+    var onEngage: (() -> Void)?
+    var onMoved: (() -> Void)?
+    /// The pointer was on a button of the bar and left it again, so its hint has been seen.
+    var onPointedAtButton: (() -> Void)?
+    /// Lyro caught a click it isn't allowed to pass on.
+    var onClickCaught: (() -> Void)?
     /// The frame is going away, so scrolling has to end.
     var onDisengage: (() -> Void)?
 
@@ -41,6 +48,7 @@ final class OverlayControls {
 
     private lazy var bar = FloatingPanel(ControlBarView())
     private lazy var timeLabel = FloatingPanel(TimeLabelView(), ignoresMouse: true)
+    private lazy var hint = FloatingPanel(BarHintView(), ignoresMouse: true)
     private lazy var landingOutline = FloatingPanel(LandingOutlineView(), ignoresMouse: true, hasShadow: false)
     private lazy var notice = FloatingPanel(NoticeView())
     private var noticePlace = NoticePlace.corner
@@ -180,6 +188,7 @@ final class OverlayControls {
         placeBar()
         panel.addChildWindow(bar, ordered: .above)
         updateCursor()
+        onEngage?()
     }
 
     func disengage() {
@@ -191,6 +200,7 @@ final class OverlayControls {
         panel.ignoresMouseEvents = true
         hosting.setFrameVisible(false)
         remove(bar)
+        remove(hint)
         remove(timeLabel)
         landingOutline.orderOut(nil)
         NSCursor.arrow.set()
@@ -215,11 +225,8 @@ final class OverlayControls {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                 ClickForwarder.send(event)
             }
-        } else if !UserDefaults.standard.bool(forKey: SettingsKey.clickNoticeShown) {
-            UserDefaults.standard.set(true, forKey: SettingsKey.clickNoticeShown)
-            showNotice(NoticeView(
-                text: Text("Lyro caught that click. Click again to reach the app behind.\nTo have clicks go straight through, allow it in Lyro’s settings.")
-            ), duration: 8)
+        } else {
+            onClickCaught?()
         }
     }
 
@@ -242,6 +249,7 @@ final class OverlayControls {
         placeBar()
         placeNotice()
         pointerMoved()
+        onMoved?()
     }
 
     // MARK: - Bar
@@ -272,8 +280,32 @@ final class OverlayControls {
             onAutoScroll: { [weak self] in self?.onAutoScroll?() },
             onWrongLyrics: { [weak self] in self?.onWrongLyrics?() },
             onSettings: { [weak self] in self?.toggleQuickSettings() },
-            onHide: { [weak self] in self?.onHide?() }
+            onHide: { [weak self] in self?.onHide?() },
+            onPoint: { [weak self] in self?.showHint($0) },
+            shortcut: KeyShortcut.saved
         ))
+    }
+
+    private func showHint(_ new: BarHint?) {
+        guard let new, isEngaged else {
+            remove(hint)
+            if isEngaged { onPointedAtButton?() }
+            return
+        }
+        guard BarHint.areOn, !isQuickSettingsOpen else { return }
+        hint.update(BarHintView(hint: new))
+        let size = hint.frame.size
+        let area = visibleArea
+        // On the far side of the bar, so it doesn't cover the lyrics
+        let above = bar.frame.maxY + gap, below = bar.frame.minY - gap - size.height
+        let isBarAbove = bar.frame.minY > panel.frame.midY
+        let y = isBarAbove
+            ? (above + size.height <= area.maxY ? above : below)
+            : (below >= area.minY ? below : above)
+        hint.setFrameOrigin(NSPoint(
+            x: min(max(bar.frame.midX - size.width / 2, area.minX + gap), area.maxX - gap - size.width), y: y
+        ))
+        if hint.parent == nil { panel.addChildWindow(hint, ordered: .above) }
     }
 
     private var visibleArea: NSRect {
@@ -332,6 +364,7 @@ final class OverlayControls {
         )
         settings.onClose = { [weak self] in self?.quickSettingsClosed() }
         quickSettings = settings
+        remove(hint)
         if noticePlace == .lyrics { hideNotice() }
 
         let size = settings.frame.size

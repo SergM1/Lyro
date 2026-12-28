@@ -31,6 +31,39 @@ nonisolated enum MusicPlayer: CaseIterable {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
     }
 
+    /// The name macOS uses for it in System Settings.
+    var settingsName: String {
+        switch self {
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Music"
+        }
+    }
+
+    // MARK: - The app itself
+
+    private var appURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
+    }
+
+    var isInstalled: Bool { appURL != nil }
+
+    var icon: NSImage? {
+        appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+    }
+
+    /// Opens it in the background and waits until it can be asked for permission.
+    func openIfNeeded() async {
+        guard !isRunning, let appURL else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        _ = try? await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
+        for _ in 0..<20 where !isRunning {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        // Just opened, it doesn't answer yet
+        try? await Task.sleep(for: .seconds(1))
+    }
+
     // MARK: - Permission
 
     /// Whether Lyro may send Apple Events to this player, which must be running.

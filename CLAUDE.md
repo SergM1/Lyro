@@ -40,6 +40,9 @@ Lyro/
     LRCLIBResult.swift           // One LRCLIB search result
     AppSettings.swift            // User preferences (persisted)
     LyricsStyle.swift            // Line count and brightness per line
+    BarHint.swift                // What each button on the bar does
+    OnboardingGuide.swift        // Welcome window: music app, permissions, lessons (tested)
+    DemoSong.swift               // The song that plays in the welcome window
     KeyShortcut.swift            // The show/hide shortcut, default ⌃⌘L
   Views/
     LyricsLayer.swift            // Draws each line once, then only moves and fades it
@@ -48,8 +51,9 @@ Lyro/
     FloatingPanel.swift          // Small panel for the bar, quick settings and notices
     ControlBarView.swift, QuickSettingsView.swift, NoticeView.swift, TimeLabelView.swift
     LandingOutlineView.swift, KeyCapsView.swift, ShortcutRecorderView.swift
+    BarHintView.swift, HoverReader.swift // Hints for the bar's buttons, hover that works while another app is active
     SettingsView.swift           // Native settings window
-    OnboardingView.swift         // First-launch flow
+    OnboardingView.swift         // The welcome window
   Utilities/
     LRCParser.swift              // Parse LRC timestamp format
     HexColor.swift               // Color <-> hex string conversion
@@ -95,6 +99,12 @@ PlayerService (polls Spotify and Apple Music via AppleScript) -> detects track c
 - Default: stand still, all lines equally bright, a notice offers auto-scroll once per song
 - Auto-scroll (`autoScroll`, one choice for all songs): `LyricsPacing` guesses timestamps, and the normal line timer follows them, so it costs no extra energy
 - Scrolling moves only the lyrics. With auto-scroll on, the line it settles on becomes a fixed point for the pace
+
+### Onboarding
+- Teaches with the real overlay, not a copy: it floats over the welcome window as a child window and plays `DemoSong`. While `AppDelegate.guide` is set, no player is polled
+- Order: music app, permissions with reasons (only Automation is required), five lessons that tick themselves off, Start
+- macOS restarts Lyro after Screen Recording is allowed, so the chosen player is saved and onboarding continues there
+- To see it again: `defaults delete smlsv.Lyro onboardingCompleted`, then restart Lyro
 
 ### LyricsSyncEngine
 - Takes parsed [LyricLine] array + current playback position
@@ -157,6 +167,7 @@ panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 | currentLineBrightness | Double | 1.0 |
 | fadedLineBrightness | Double | 0.4 |
 | autoScroll | Bool | false |
+| showsButtonHints | Bool | true |
 
 Settings window: native macOS-style, accessible from menu bar icon.
 
@@ -188,7 +199,7 @@ Settings window: native macOS-style, accessible from menu bar icon.
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
 ## Build & Distribution
-- Current version: **1.1.0**
+- Current version: **1.2.0**
 - Repo: `github.com/SergM1/Lyro` (public)
 - Unsigned build (no Apple Developer Program). Users bypass Gatekeeper via "Open Anyway"
 - Distribute via GitHub Releases as .zip with .app bundle

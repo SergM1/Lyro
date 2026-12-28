@@ -28,6 +28,18 @@ final class PlayerService {
         return playerPosition + Date().timeIntervalSince(lastPollTime)
     }
 
+    /// Pretends that a song plays from `position`, for the welcome window.
+    func playDemo(from position: TimeInterval) {
+        isPlaying = true
+        playerPosition = position
+        lastPollTime = Date()
+    }
+
+    func stopDemo() {
+        isPlaying = false
+        playerPosition = 0
+    }
+
     func startPolling() {
         guard pollTimer == nil else { return }
         logger.info("Starting player polling")

@@ -7,6 +7,9 @@ enum ScreenRecordingPermission {
 
     static var isAllowed: Bool { CGPreflightScreenCaptureAccess() }
 
+    /// Shows macOS's question, the first time only.
+    static func request() { CGRequestScreenCaptureAccess() }
+
     static func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)

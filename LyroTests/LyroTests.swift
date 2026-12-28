@@ -483,3 +483,75 @@ struct LyricsPacingTests {
         #expect(LyricsPacing.adding(.init(time: 44, line: 6), to: old) == [.init(time: 44, line: 6), old[1]])
     }
 }
+
+@MainActor
+struct OnboardingGuideTests {
+    /// Answers macOS's permission question. Never opens or asks a real player.
+    private final class Answers {
+        var isAllowed = false
+        var prompts = 0
+
+        func ask(_ player: MusicPlayer, prompt: Bool) async -> Bool {
+            if prompt { prompts += 1 }
+            return isAllowed
+        }
+    }
+
+    private let defaults = UserDefaults(suiteName: "LyroTests-\(UUID().uuidString)")!
+
+    private func guide(_ answers: Answers) -> OnboardingGuide {
+        OnboardingGuide(defaults: defaults, askPlayer: answers.ask)
+    }
+
+    /// With the permission given before, choosing the app is enough.
+    private func guideAtLessons() async -> OnboardingGuide {
+        let answers = Answers()
+        answers.isAllowed = true
+        let guide = guide(answers)
+        guide.choose(.appleMusic)
+        for _ in 0..<100 where guide.playerAccess != .allowed { try? await Task.sleep(for: .milliseconds(5)) }
+        guide.startLessons()
+        return guide
+    }
+
+    @Test func lessonsComeOneAtATime() async {
+        let guide = await guideAtLessons()
+        #expect(guide.lesson == .rest)
+        guide.learn(.rest)
+        #expect(guide.lesson == .point)
+        guide.learn(.point)
+        #expect(guide.lesson == .move)
+        // Out of order counts too
+        guide.learn(.scroll)
+        guide.learn(.move)
+        #expect(guide.lesson == .hide)
+    }
+
+    @Test func hidingCountsOnceTheLyricsAreBack() async {
+        let guide = await guideAtLessons()
+        guide.lyricsChanged(hidden: true)
+        #expect(!guide.learned.contains(.hide))
+        guide.lyricsChanged(hidden: false)
+        #expect(guide.learned.contains(.hide))
+    }
+
+    @Test func nothingIsAskedUntilTheUserClicksAllow() async {
+        let answers = Answers()
+        let guide = guide(answers)
+        guide.choose(.appleMusic)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(answers.prompts == 0)
+        guide.startLessons()
+        guide.learn(.rest)
+        #expect(guide.page == .permissions(.appleMusic) && guide.learned.isEmpty)
+    }
+
+    /// macOS restarts Lyro after Screen Recording is turned on.
+    @Test func continuesAfterARestart() {
+        guide(Answers()).choose(.appleMusic)
+        let later = guide(Answers())
+        #expect(later.page == .permissions(.appleMusic))
+        later.finish()
+        #expect(guide(Answers()).page == .player)
+    }
+}

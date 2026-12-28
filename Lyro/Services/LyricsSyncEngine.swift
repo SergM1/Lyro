@@ -24,6 +24,13 @@ final class LyricsSyncEngine {
         timestamps = timing == .synced ? lines.map(\.timestamp) : []
     }
 
+    func loadDemo(_ demo: [LyricLine]) {
+        currentLineIndex = 0
+        lines = demo
+        timing = .synced
+        timestamps = demo.map(\.timestamp)
+    }
+
     /// For lyrics without timings: follow guessed ones, or none.
     func setEstimatedTimestamps(_ estimated: [TimeInterval]?) {
         guard timing != .synced else { return }

@@ -14,6 +14,9 @@ struct ControlBarView: View {
     var onWrongLyrics: () -> Void = {}
     var onSettings: () -> Void = {}
     var onHide: () -> Void = {}
+    /// The pointer came to a button, or left it (nil).
+    var onPoint: (BarHint?) -> Void = { _ in }
+    var shortcut: KeyShortcut?
 
     var body: some View {
         HStack(spacing: 2) {
@@ -25,7 +28,7 @@ struct ControlBarView: View {
                     }
                     .padding(.horizontal, 9)
                 }
-                .help("Go back to where the song was")
+                .onHoverAlways { onPoint($0 ? .goBack : nil) }
                 .accessibilityLabel("Go back to \(returnPoint.clockText)")
             }
 
@@ -34,7 +37,7 @@ struct ControlBarView: View {
                     Image(systemName: "arrow.up.and.down.text.horizontal").frame(width: 34)
                 }
                 .background(Capsule().fill(isAutoScrolling ? Color.accentColor : .clear))
-                .help(isAutoScrolling ? "Turn off auto-scroll" : "Auto-scroll")
+                .onHoverAlways { onPoint($0 ? .autoScroll(isOn: isAutoScrolling) : nil) }
                 .accessibilityLabel("Auto-scroll")
                 .accessibilityAddTraits(isAutoScrolling ? .isSelected : [])
             }
@@ -43,7 +46,7 @@ struct ControlBarView: View {
                 Button(action: onWrongLyrics) {
                     Image(systemName: "text.badge.xmark").frame(width: 34)
                 }
-                .help("Wrong lyrics")
+                .onHoverAlways { onPoint($0 ? .wrongLyrics : nil) }
                 .accessibilityLabel("Wrong lyrics")
             }
 
@@ -51,13 +54,13 @@ struct ControlBarView: View {
                 Image(systemName: "slider.horizontal.3").frame(width: 34)
             }
             .background(Capsule().fill(.white.opacity(isSettingsOpen ? 0.22 : 0)))
-            .help("Settings")
+            .onHoverAlways { onPoint($0 ? .settings : nil) }
             .accessibilityLabel("Settings")
 
             Button(action: onHide) {
                 Image(systemName: "eye.slash").frame(width: 34)
             }
-            .help("Hide lyrics")
+            .onHoverAlways { onPoint($0 ? .hide(shortcut: shortcut) : nil) }
             .accessibilityLabel("Hide lyrics")
         }
         .buttonStyle(ControlBarButtonStyle())
@@ -85,6 +88,6 @@ private struct ControlBarButton: View {
             .frame(height: 26)
             .background(Capsule().fill(.white.opacity(configuration.isPressed ? 0.3 : isHovering ? 0.18 : 0)))
             .contentShape(Capsule())
-            .onHover { isHovering = $0 }
+            .onHoverAlways { isHovering = $0 }
     }
 }

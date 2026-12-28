@@ -26,8 +26,8 @@ Lyro is a native macOS app that displays real-time synced lyrics from Spotify an
 
 1. Download the latest `.zip` from [Releases](https://github.com/SergM1/Lyro/releases/latest)
 2. Unzip and drag **Lyro.app** to your Applications folder
-3. Right-click the app → **Open** (first launch only, to bypass Gatekeeper)
-4. Grant the permissions when prompted (see below)
+3. Open it. The first time, macOS blocks it because it isn't signed with an Apple developer account: go to System Settings → Privacy & Security and click **Open Anyway**
+4. The welcome window explains each permission and lets you try the controls on real lyrics. It takes about a minute
 
 ### Requirements
 
@@ -38,7 +38,7 @@ Lyro is a native macOS app that displays real-time synced lyrics from Spotify an
 
 | Permission | Why | Required? |
 |-----------|-----|-----------|
-| **Accessibility** | Passing a click on the lyrics to the app behind while the frame shows. Without it, Lyro catches the first click and lets the next one through | Optional |
+| **Accessibility** | Only for passing a click on the lyrics to the app behind while the frame shows. Without it, Lyro catches the first click and lets the next one through | Optional |
 | **Automation → Spotify / Music** | Reading current track via AppleScript | Yes, for the app you use |
 | **Screen Recording** | Adaptive text color (samples background behind overlay) | Optional |
 
@@ -49,6 +49,7 @@ macOS ties permissions to the exact copy of the app, so it may ask for Automatio
 ## Usage
 
 - **Show the controls** — rest the pointer on the lyrics for half a second. A thin frame and a small bar appear
+- **See what a button does** — point at it. Hints can be turned off in Settings
 - **Move** — drag the lyrics from anywhere inside the frame. Near a screen edge they glide into place
 - **Resize** — drag any edge or corner of the frame
 - **Move through the song** — scroll while the frame shows. The song jumps to the line you stop on, and the bar offers the way back for a few seconds. Needs lyrics with timings
@@ -72,6 +73,7 @@ macOS ties permissions to the exact copy of the app, so it may ask for Automatio
 | Current/Faded Brightness | Adjust emphasis between current and surrounding lines |
 | Launch at Login | Start Lyro automatically |
 | Show or Hide Lyrics | The keyboard shortcut, `⌃⌘L` by default |
+| Button Hints | Says what a button on the bar does when you point at it. On by default |
 | Pass Clicks Through | Shows whether Accessibility is allowed |
 
 ## Building from Source

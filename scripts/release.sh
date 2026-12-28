@@ -100,8 +100,8 @@ gh release create "$TAG" "$ZIP_PATH" \
 ### Installation
 1. Download **$ZIP_NAME** below
 2. Unzip and drag **Lyro.app** to your Applications folder
-3. Right-click → Open (first launch only, to bypass Gatekeeper)
-4. Grant Accessibility and Automation (Spotify or Music) permissions when prompted
+3. Open it. The first time, macOS blocks it: go to System Settings → Privacy & Security and click Open Anyway
+4. The welcome window explains the permissions and shows how Lyro works
 
 ### Requirements
 - macOS 14.0 (Sonoma) or later

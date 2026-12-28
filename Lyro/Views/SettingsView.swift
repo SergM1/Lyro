@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.fadedLineBrightness) private var fadedLineBrightness: Double = 0.4
     @AppStorage(SettingsKey.textColorHex) private var textColorHex: String = "#FFFFFF"
 
+    @AppStorage(SettingsKey.showsButtonHints) private var showsButtonHints: Bool = true
     @AppStorage(SettingsKey.adaptiveTextColor) private var adaptiveTextColor: Bool = false
 
     @State private var pickerColor: Color = .white
@@ -47,6 +48,11 @@ struct SettingsView: View {
                     }
                     .onChange(of: shortcut) { _, newShortcut in
                         KeyShortcut.saved = newShortcut
+                    }
+
+                    Toggle(isOn: $showsButtonHints) {
+                        Text("Button Hints")
+                        Text("Point at a button on the lyrics’ bar to see what it does.")
                     }
 
                     LabeledContent {
@@ -150,6 +156,7 @@ struct SettingsView: View {
         textColorHex = "#FFFFFF"
         adaptiveTextColor = false
         shortcut = .standard
+        showsButtonHints = true
         UserDefaults.standard.removeObject(forKey: SettingsKey.autoScroll)
 
         pickerColor = .white

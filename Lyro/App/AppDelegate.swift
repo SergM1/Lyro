@@ -29,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Onboarding
     private var onboardingWindow: NSWindow?
+    private var onboardingCloseObserver: NSObjectProtocol?
+    /// Set while the welcome window is in charge and the demo song plays.
+    private var guide: OnboardingGuide?
 
     // Toggle + pause tracking
     private var isOverlayHidden = false
@@ -58,12 +61,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startNormal() {
+        setUpOverlay()
+        playerService.startPolling()
+    }
+
+    private func setUpOverlay() {
         createOverlayPanel()
 
         playerService.onPollUpdate = { [weak self] in
             self?.handlePollUpdate()
         }
-        playerService.startPolling()
 
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -84,34 +91,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Onboarding
 
+    /// The welcome window teaches with the real lyrics: they float over it and play a demo song.
     private func showOnboarding() {
-        let onboardingView = OnboardingView { [weak self] in
-            self?.completeOnboarding()
+        let guide = OnboardingGuide()
+        guide.onPermissionsDone = { seesColors in
+            if seesColors { UserDefaults.standard.set(true, forKey: SettingsKey.adaptiveTextColor) }
         }
+        self.guide = guide
 
-        let hostingController = NSHostingController(rootView: onboardingView)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(origin: .zero, size: OnboardingView.size),
+            styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Welcome to Lyro"
-        window.contentViewController = hostingController
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: OnboardingView(guide: guide, shortcut: KeyShortcut.saved) { [weak self] in
+            self?.finishOnboarding()
+        })
+        window.setContentSize(OnboardingView.size)
         window.center()
         window.makeKeyAndOrderFront(nil)
         onboardingWindow = window
+        onboardingCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            self?.onboardingClosed()
+        }
+
+        if overlayPanel == nil { setUpOverlay() }
+        playDemoSong(over: window)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
 
-    private func completeOnboarding() {
+    private func playDemoSong(over window: NSWindow) {
+        guard let panel = overlayPanel else { return }
+        let size = NSSize(width: 400, height: 160)
+        panel.setFrame(NSRect(
+            x: window.frame.midX - size.width / 2,
+            y: window.frame.maxY - OnboardingView.desktopHeight + 24,
+            width: size.width, height: size.height
+        ), display: true)
+        // Moves along with the window
+        window.addChildWindow(panel, ordered: .above)
+        isOverlayHidden = false
+        panel.alphaValue = 1
+
+        playerService.playDemo(from: DemoSong.start)
+        syncEngine.loadDemo(DemoSong.lines)
+        syncEngine.update(position: playerService.interpolatedPosition)
+        showNewLyrics()
+    }
+
+    /// Closed by hand. Once a music app is connected, that's as good as skipping the rest.
+    private func onboardingClosed() {
+        if guide?.playerAccess == .allowed {
+            finishOnboarding()
+        } else {
+            tearDownOnboarding()
+            controls?.disengage()
+            cancelLineTimer()
+            overlayPanel?.orderOut(nil)
+        }
+    }
+
+    private func finishOnboarding() {
+        guard let window = onboardingWindow, let panel = overlayPanel else { return }
         UserDefaults.standard.set(true, forKey: SettingsKey.onboardingCompleted)
-        onboardingWindow?.close()
+        // Lyrics left over the welcome window glide to their usual place. Others stay where the user put them.
+        let isOverWindow = window.frame.intersects(panel.frame)
+        tearDownOnboarding()
+        guide?.finish()
+        guide = nil
+        window.close()
+
+        controls?.disengage()
+        controls?.hideNotice()
+        if isOverlayHidden {
+            isOverlayHidden = false
+            fadeOverlay(to: 1)
+        }
+        if isOverWindow { resetOverlayPosition() }
+
+        cancelLineTimer()
+        playerService.stopDemo()
+        showFetchedLyrics()
+        playerService.startPolling()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, !playerService.isPlaying, !isOverlayHidden else { return }
+            controls?.showNotice(
+                NoticeView(text: Text("Play a song and its lyrics appear here")), at: .lyrics, duration: 10
+            )
+        }
+    }
+
+    private func tearDownOnboarding() {
+        if let onboardingCloseObserver { NotificationCenter.default.removeObserver(onboardingCloseObserver) }
+        onboardingCloseObserver = nil
+        if let overlayPanel { onboardingWindow?.removeChildWindow(overlayPanel) }
         onboardingWindow = nil
-        startNormal()
     }
 
     // MARK: - Overlay panel
@@ -149,6 +234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controls.onReturn = { [weak self] in self?.returnSong() }
         controls.onAutoScroll = { [weak self] in self?.toggleAutoScroll() }
         controls.onWrongLyrics = { [weak self] in self?.lyricsAreWrong() }
+        controls.onEngage = { [weak self] in self?.guide?.learn(.rest) }
+        controls.onPointedAtButton = { [weak self] in self?.guide?.learn(.point) }
+        controls.onMoved = { [weak self] in self?.guide?.learn(.move) }
+        controls.onClickCaught = { [weak self] in self?.offerToPassClicksOn() }
         controls.onDisengage = { [weak self] in self?.scroller.finishScrolling() }
         self.controls = controls
 
@@ -226,6 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func moveSong(toLine index: Int) {
         showScrollTime()
+        guide?.learn(.scroll)
         guard syncEngine.timing == .synced else {
             correctPace(line: index)
             return
@@ -356,16 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             syncEngine.setEstimatedTimestamps(lyricsService.estimatedTimestamps())
         }
         syncEngine.update(position: playerService.interpolatedPosition)
-
-        forgetReturnPoint()
-        controls?.showTime(nil, lineCount: 0)
-        updateLyricsButtons()
-        // Without timing the lyrics stand still, so start with the first lines filling the overlay
-        let line = syncEngine.timing == .none
-            ? max(0, min(LyricsStyle.saved.linesBefore, syncEngine.lines.count - 1))
-            : syncEngine.currentLineIndex
-        scroller.reset(lineCount: syncEngine.lines.count, line: line)
-        scheduleNextLineChange()
+        showNewLyrics()
 
         if isHiddenForSong != lyricsService.hasRejectedEverything {
             isHiddenForSong.toggle()
@@ -376,6 +457,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 fadeOverlay(to: 1)
             }
         }
+    }
+
+    private func showNewLyrics() {
+        forgetReturnPoint()
+        controls?.showTime(nil, lineCount: 0)
+        updateLyricsButtons()
+        // Without timing the lyrics stand still, so start with the first lines filling the overlay
+        let line = syncEngine.timing == .none
+            ? max(0, min(LyricsStyle.saved.linesBefore, syncEngine.lines.count - 1))
+            : syncEngine.currentLineIndex
+        scroller.reset(lineCount: syncEngine.lines.count, line: line)
+        scheduleNextLineChange()
     }
 
     private func updateLyricsButtons() {
@@ -448,6 +541,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Wrong lyrics
 
     private func lyricsAreWrong() {
+        guard guide == nil else {
+            controls?.showNotice(
+                NoticeView(text: Text("With a real song, this finds other lyrics")), at: .lyrics
+            )
+            return
+        }
         guard !lyricsService.isFetching, let rejected = lyricsService.currentResult?.entry else { return }
         controls?.showNotice(NoticeView(text: Text("Looking for other lyrics…")), at: .lyrics, duration: 60)
         changeLyrics { await $0.rejectCurrentLyrics() } then: { [weak self] in
@@ -680,6 +779,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hostingView?.setTextColor(NSColor(color))
     }
 
+    /// A click on the lyrics is meant for the app behind, but macOS lets Lyro pass it on only with permission.
+    private func offerToPassClicksOn() {
+        guard guide == nil, !UserDefaults.standard.bool(forKey: SettingsKey.clickNoticeShown) else { return }
+        UserDefaults.standard.set(true, forKey: SettingsKey.clickNoticeShown)
+        controls?.showNotice(NoticeView(
+            text: Text("Lyro caught that click. Click again to reach the app behind."),
+            actions: [.init(title: "Always Let Clicks Through") { [weak self] in
+                self?.controls?.hideNotice()
+                ClickForwarder.requestPermission()
+            }]
+        ), duration: 10)
+    }
+
     func resetOverlayPosition() {
         controls?.disengage()
         let frame = defaultFrame()
@@ -693,6 +805,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func toggleOverlay() {
+        // The welcome window was closed before a music app was connected
+        if guide != nil, onboardingWindow == nil {
+            showOnboarding()
+            return
+        }
         guard let panel = overlayPanel else { return }
         if panel.isVisible && !isOverlayHidden {
             hideOverlay()
@@ -709,14 +826,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         fadeOverlay(to: 1)
+        guide?.lyricsChanged(hidden: false)
         // Catch up with whatever played while hidden
         handlePollUpdate()
+        handleLineTimerFire()
     }
 
     private func hideOverlay() {
         controls?.disengage()
         controls?.hideNotice()
         isOverlayHidden = true
+        guide?.lyricsChanged(hidden: true)
         cancelLineTimer()
         fadeOverlay(to: 0)
     }
