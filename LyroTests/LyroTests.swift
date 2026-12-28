@@ -4,6 +4,7 @@
 //
 //
 
+import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -553,5 +554,38 @@ struct OnboardingGuideTests {
         #expect(later.page == .permissions(.appleMusic))
         later.finish()
         #expect(guide(Answers()).page == .player)
+    }
+}
+
+@MainActor
+struct LyricsWrappingTests {
+    private let size = CGSize(width: 400, height: 200)
+    private let line = "But I was never any good at keeping to the time"
+
+    /// Rows are chosen once, so a line must not need other rows while it gets bolder.
+    @Test func rowsFitAtEveryWeight() {
+        let rows = LyricsLayer.wrap(line, in: size, lineCount: 4).text.components(separatedBy: "\n")
+        #expect(rows.count == 2)
+        let fontSize = LyricsLayer.fontSize(in: size, lineCount: 4)
+        let available = size.width - LyricsLayer.dynamicHPad(for: size.width) * 2
+        for weight in stride(from: CGFloat(400), through: 590, by: 10) {
+            let font = LyricsLayer.font(ofSize: fontSize, weight: weight)
+            for row in rows {
+                #expect((row as NSString).size(withAttributes: [.font: font]).width <= available + 1)
+            }
+        }
+    }
+
+    @Test func noSingleWordIsLeftOnTheLastRow() {
+        let rows = LyricsLayer.wrap(line, in: size, lineCount: 4).text.components(separatedBy: "\n")
+        #expect(rows.last == "the time")
+        #expect(rows.joined(separator: " ") == line)
+    }
+
+    @Test func boldnessGrowsGradually() {
+        let widths = stride(from: CGFloat(400), through: 590, by: 19).map {
+            (line as NSString).size(withAttributes: [.font: LyricsLayer.font(ofSize: 18, weight: $0)]).width
+        }
+        #expect(zip(widths, widths.dropFirst()).allSatisfy { $0 < $1 })
     }
 }

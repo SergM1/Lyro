@@ -60,6 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// macOS quits and reopens Lyro after Screen Recording is allowed. Quitting closes the welcome window too,
+    /// which must not count as the user closing it, or onboarding wouldn't continue.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        stopWatchingOnboardingClose()
+        return .terminateNow
+    }
+
     private func startNormal() {
         setUpOverlay()
         playerService.startPolling()
@@ -192,10 +199,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func tearDownOnboarding() {
+    private func stopWatchingOnboardingClose() {
         if let onboardingCloseObserver { NotificationCenter.default.removeObserver(onboardingCloseObserver) }
         onboardingCloseObserver = nil
-        if let overlayPanel { onboardingWindow?.removeChildWindow(overlayPanel) }
+    }
+
+    private func tearDownOnboarding() {
+        stopWatchingOnboardingClose()
+        if let overlayPanel {
+            onboardingWindow?.removeChildWindow(overlayPanel)
+            // As a child window it took the welcome window's level
+            overlayPanel.level = .floating
+        }
         onboardingWindow = nil
     }
 

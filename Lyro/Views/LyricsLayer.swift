@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Draws the column of lyrics. Each line is drawn once, as a picture with its shadow.
+/// Draws the column of lyrics. Each line is a picture with its shadow.
 /// Moving and fading only moves and fades the pictures, which costs next to nothing.
+/// Only a line that is becoming bold, or stops being it, is drawn again on the way.
 final class LyricsLayer: CALayer {
     struct Content: Equatable {
         var lines: [LyricLine] = []
@@ -16,12 +17,18 @@ final class LyricsLayer: CALayer {
 
     private struct Picture {
         let layer = CALayer()
-        var weight: NSFont.Weight?
+        var weight: CGFloat?
+    }
+
+    /// A line split into rows once, so its words stay together while it moves and gets bolder.
+    struct Wrapped {
+        let text: String
+        let height: CGFloat
     }
 
     private(set) var content = Content()
     private var pictures: [Int: Picture] = [:]
-    private var heights: [Int: CGFloat] = [:]
+    private var wrapped: [Int: Wrapped] = [:]
     private var drawnSize: CGSize = .zero
     private var drawnScale: CGFloat = 0
 
@@ -64,7 +71,7 @@ final class LyricsLayer: CALayer {
     private func clear() {
         pictures.values.forEach { $0.layer.removeFromSuperlayer() }
         pictures = [:]
-        heights = [:]
+        wrapped = [:]
     }
 
     private func update() {
@@ -129,22 +136,28 @@ final class LyricsLayer: CALayer {
     // MARK: - Pictures
 
     private func picture(at index: Int) -> Picture {
-        let isCurrent = abs(Double(index) - content.position) < 0.5
-        let weight: NSFont.Weight = content.style.emphasis != .line ? .medium : isCurrent ? .semibold : .regular
+        let weight = weight(at: index)
         if let picture = pictures[index], picture.weight == weight { return picture }
 
         var picture = pictures[index] ?? Picture()
         picture.weight = weight
         let fontSize = Self.fontSize(in: bounds.size, lineCount: lineCount)
         draw(
-            text(at: index),
-            font: .systemFont(ofSize: fontSize, weight: weight),
+            wrapped(index).text,
+            font: Self.font(ofSize: fontSize, weight: weight),
             height: height(of: index),
             into: picture.layer
         )
         if picture.layer.superlayer == nil { addSublayer(picture.layer) }
         pictures[index] = picture
         return picture
+    }
+
+    /// Grows bolder as the line comes closer, in steps too small to see.
+    private func weight(at index: Int) -> CGFloat {
+        guard content.style.emphasis == .line else { return Self.mediumWeight }
+        let closeness = max(0, 1 - abs(Double(index) - content.position))
+        return Self.regularWeight + (Self.boldWeight - Self.regularWeight) * (closeness * 40).rounded() / 40
     }
 
     /// `top` is the text's distance from the top. Lands on whole pixels, so the text stays sharp.
@@ -160,8 +173,9 @@ final class LyricsLayer: CALayer {
             width: Int((size.width * contentsScale).rounded(.up)),
             height: Int((size.height * contentsScale).rounded(.up)),
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            // The screen's own format, or macOS would convert every picture before showing it
+            space: NSScreen.main?.colorSpace?.cgColorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return }
         context.translateBy(x: 0, y: CGFloat(context.height))
         context.scaleBy(x: contentsScale, y: -contentsScale)
@@ -172,6 +186,10 @@ final class LyricsLayer: CALayer {
         shadow.shadowOffset = CGSize(width: 0, height: -contentsScale)
         shadow.shadowBlurRadius = 4 * contentsScale
 
+        // Letters move by fractions of a pixel as they get bolder
+        context.setShouldSubpixelPositionFonts(true)
+        context.setShouldSubpixelQuantizeFonts(false)
+
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         let margin = Self.dynamicHPad(for: size.width)
@@ -179,7 +197,8 @@ final class LyricsLayer: CALayer {
             .font: font, .foregroundColor: NSColor(content.textColor),
             .paragraphStyle: Self.paragraph(for: font), .shadow: shadow,
         ]).draw(
-            with: CGRect(x: margin, y: Self.shadowRoom, width: size.width - margin * 2, height: height),
+            // A little wider than the rows were made for, so they never wrap a second time
+            with: CGRect(x: margin - 1, y: Self.shadowRoom, width: size.width - margin * 2 + 2, height: height + 1),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
         NSGraphicsContext.restoreGraphicsState()
@@ -212,12 +231,27 @@ final class LyricsLayer: CALayer {
         return content.lines[index].text
     }
 
-    /// Always measured in semibold, so a line keeps its height when its weight changes.
-    private func height(of index: Int) -> CGFloat {
-        if let height = heights[index] { return height }
-        let height = Self.height(of: text(at: index), in: bounds.size, lineCount: lineCount)
-        heights[index] = height
-        return height
+    private func wrapped(_ index: Int) -> Wrapped {
+        if let line = wrapped[index] { return line }
+        let line = Self.wrap(text(at: index), in: bounds.size, lineCount: lineCount)
+        wrapped[index] = line
+        return line
+    }
+
+    private func height(of index: Int) -> CGFloat { wrapped(index).height }
+
+    private static let regularWeight: CGFloat = 400
+    private static let mediumWeight: CGFloat = 510
+    private static let boldWeight: CGFloat = 590
+
+    /// The system font at any weight. `NSFont.Weight` only offers a few steps.
+    static func font(ofSize size: CGFloat, weight: CGFloat) -> NSFont {
+        let weightAxis = 0x7767_6874, opticalSizeAxis = 0x6F70_737A // 'wght' and 'opsz'
+        let font = NSFont.systemFont(ofSize: size)
+        let descriptor = font.fontDescriptor.addingAttributes([
+            .variation: [weightAxis: weight, opticalSizeAxis: size],
+        ])
+        return NSFont(descriptor: descriptor, size: size) ?? font
     }
 
     static func dynamicHPad(for width: CGFloat) -> CGFloat { max(width * 0.01, 2) }
@@ -230,22 +264,44 @@ final class LyricsLayer: CALayer {
 
     /// Height of a line of lyrics at this size, wrapped if it has to be.
     static func height(of text: String, in size: CGSize, lineCount: Int) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: fontSize(in: size, lineCount: lineCount), weight: .semibold)
-        let width = size.width - dynamicHPad(for: size.width) * 2
-        return NSAttributedString(
-            string: text.isEmpty ? "..." : text,
-            attributes: [.font: font, .paragraphStyle: paragraph(for: font)]
-        ).boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        ).height
+        wrap(text, in: size, lineCount: lineCount).height
     }
 
-    /// Centered, with line heights in whole points.
+    /// Splits a line into rows at its boldest, so it also fits when it's thinner.
+    static func wrap(_ text: String, in size: CGSize, lineCount: Int) -> Wrapped {
+        let text = text.isEmpty ? "..." : text
+        let font = font(ofSize: fontSize(in: size, lineCount: lineCount), weight: boldWeight)
+        let storage = NSTextStorage(string: text, attributes: [.font: font, .paragraphStyle: paragraph(for: font)])
+        let container = NSTextContainer(
+            size: CGSize(width: size.width - dynamicHPad(for: size.width) * 2, height: .greatestFiniteMagnitude)
+        )
+        container.lineFragmentPadding = 0
+        let layout = NSLayoutManager()
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+
+        var rows: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, glyphs, _ in
+            let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            rows.append((text as NSString).substring(with: characters).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return Wrapped(
+            text: rows.joined(separator: "\n"),
+            height: rowHeight(of: font) * CGFloat(max(rows.count, 1))
+        )
+    }
+
+    private static func rowHeight(of font: NSFont) -> CGFloat {
+        (font.ascender - font.descender + font.leading).rounded(.up)
+    }
+
+    /// Centered, with row heights in whole points and no single word left on the last row.
     private static func paragraph(for font: NSFont) -> NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
-        paragraph.minimumLineHeight = (font.ascender - font.descender + font.leading).rounded(.up)
+        paragraph.lineBreakStrategy = .standard
+        paragraph.minimumLineHeight = rowHeight(of: font)
+        paragraph.maximumLineHeight = rowHeight(of: font)
         return paragraph
     }
 
