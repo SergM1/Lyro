@@ -16,13 +16,21 @@ A native macOS app that floats time-synced lyrics on top of every window (includ
 Lyro/
   App/
     LyroApp.swift              // @main entry, menu bar setup, LSUIElement
-    AppDelegate.swift           // NSPanel creation, URL scheme handling, 30fps timer
+    AppDelegate.swift           // NSPanel creation, URL scheme handling, line timer, moving the song
+    OverlayControls.swift       // Hover state, bar, quick settings, notices, passing clicks on
   Services/
     PlayerService.swift          // Polling, choosing which player to follow, track detection
     MusicPlayer.swift            // Spotify / Apple Music: AppleScript reading, permission check
-    LyricsService.swift          // LRCLIB API calls
+    LRCLIBClient.swift           // LRCLIB API calls: search, reporting wrong lyrics
+    LyricsService.swift          // Runs the search, rejecting lyrics and undoing it
+    LyricsSearch.swift           // One song's search: queries left, results, rejected ones (pure)
+    LyricsPacing.swift           // Guesses line times for lyrics without timings (pure, tested)
+    SongMemory.swift             // Per song, in UserDefaults: rejected lyrics, pace corrections
     LyricsMatcher.swift          // Picks the right LRCLIB result: synced, song length, title
-    LyricsSyncEngine.swift       // Timestamp matching, line selection
+    LyricsSyncEngine.swift       // Timestamp matching: which line is being sung
+    LyricsMotion.swift           // Where the column sits, spring motion, scrolling (pure, tested)
+    LyricsScroller.swift         // Runs LyricsMotion on a display link, only while moving
+    HotKey.swift                 // Global shortcut (Carbon, no permission needed)
     UpdateService.swift          // GitHub release update checking
   Models/
     Track.swift                  // Track name, artist, album, duration
@@ -31,15 +39,27 @@ Lyro/
     LyricsResult.swift           // Array of LyricLine + metadata
     LRCLIBResult.swift           // One LRCLIB search result
     AppSettings.swift            // User preferences (persisted)
+    LyricsStyle.swift            // Line count and brightness per line
+    BarHint.swift                // What each button on the bar does
+    OnboardingGuide.swift        // Welcome window: music app, permissions, lessons (tested)
+    DemoSong.swift               // The song that plays in the welcome window
+    KeyShortcut.swift            // The show/hide shortcut, default ⌃⌘L
   Views/
-    OverlayView.swift            // Main floating lyrics SwiftUI view
-    OverlayHostingView.swift     // NSHostingView subclass: hitTest, drag, resize, hover
+    LyricsLayer.swift            // Draws each line once, then only moves and fades it
+    LyricsColumn.swift           // Line positions, including lines that wrap
+    OverlayHostingView.swift     // The panel's view: frame, drag, resize, clicks, scrolling
+    FloatingPanel.swift          // Small panel for the bar, quick settings and notices
+    ControlBarView.swift, QuickSettingsView.swift, NoticeView.swift, TimeLabelView.swift
+    LandingOutlineView.swift, KeyCapsView.swift, ShortcutRecorderView.swift
+    BarHintView.swift, HoverReader.swift // Hints for the bar's buttons, hover that works while another app is active
     SettingsView.swift           // Native settings window
-    OnboardingView.swift         // First-launch flow
+    OnboardingView.swift         // The welcome window
   Utilities/
     LRCParser.swift              // Parse LRC timestamp format
     HexColor.swift               // Color <-> hex string conversion
     AdaptiveColorSampler.swift   // Screen color sampling for adaptive text
+    ClickForwarder.swift         // Sends a click to the app behind (needs Accessibility)
+    ScreenRecordingPermission.swift, ClockText.swift
 scripts/
   release.sh                     // Build, zip, create GitHub release
 ```
@@ -47,7 +67,7 @@ scripts/
 ## Core Architecture
 
 ### Data Flow
-PlayerService (polls Spotify and Apple Music via AppleScript) -> detects track change -> LyricsService (fetches from LRCLIB) -> LyricsSyncEngine (binary search to match playback position to lyric line) -> OverlayView (renders visible lines with opacity)
+PlayerService (polls Spotify and Apple Music via AppleScript) -> detects track change -> LyricsService (fetches from LRCLIB) -> LyricsSyncEngine (binary search to match playback position to lyric line) -> LyricsScroller (glides there) -> LyricsLayer (moves and fades the lines)
 
 ### PlayerService
 - Polls via NSAppleScript every 1s while playing, every 5s otherwise
@@ -65,15 +85,31 @@ PlayerService (polls Spotify and Apple Music via AppleScript) -> detects track c
   1. LRCLIB search: `GET https://lrclib.net/api/search?track_name={}&artist_name={}&album_name={}`, then with fewer fields: no album, cleaned title, title only
   2. Stop at the first synced lyrics within 3s of the track's length
   3. Otherwise use the best of everything found: synced before plain, then closest length
-  4. Title-only results must have the same title and length, since they can be another artist's song
+  4. Title-only results must have the same title and length, since they can be another artist's song. Once lyrics by the right artist are found, they must have the same artist too
   5. If nothing -> return nil, trigger "No lyrics found" notification
 - Caches most recent result to avoid refetching same track
 - LRCLIB: no auth needed, no rate limit documented, ~3M lyrics, strong Russian coverage
 
+### Wrong Lyrics
+- The bar button rejects the current LRCLIB entry (by id) for this song, plus copies with the same words, then continues the search
+- Nothing left: the lyrics hide for this song only (`isHiddenForSong`). Toggling then offers the rejected ones back
+- Report shows only when the entry's own title and artist match the song. `POST /api/flag` needs a proof of work (a few seconds, off the main thread). NEVER send one in tests: it is public
+
+### Lyrics Without Timings
+- Default: stand still, all lines equally bright, a notice offers auto-scroll once per song
+- Auto-scroll (`autoScroll`, one choice for all songs): `LyricsPacing` guesses timestamps, and the normal line timer follows them, so it costs no extra energy
+- Scrolling moves only the lyrics. With auto-scroll on, the line it settles on becomes a fixed point for the pace
+
+### Onboarding
+- Teaches with the real overlay, not a copy: it floats over the welcome window as a child window and plays `DemoSong`. While `AppDelegate.guide` is set, no player is polled
+- Order: music app, permissions with reasons (only Automation is required), five lessons that tick themselves off, Start
+- macOS restarts Lyro after Screen Recording is allowed, so the chosen player is saved and onboarding continues there
+- To see it again: `defaults delete smlsv.Lyro onboardingCompleted`, then restart Lyro
+
 ### LyricsSyncEngine
 - Takes parsed [LyricLine] array + current playback position
 - Binary search for last line where timestamp <= current position
-- Published: currentLineIndex, visibleLines (based on configured line count)
+- Holds: currentLineIndex, timing (none, estimated, synced)
 
 ### LRC Parser
 - Regex: `\[(\d{2}):(\d{2})\.(\d{2,3})\]\s*(.*)`
@@ -95,16 +131,17 @@ panel.level = .floating
 panel.isOpaque = false
 panel.backgroundColor = .clear
 panel.hasShadow = false
-panel.ignoresMouseEvents = false  // panel itself accepts events
+panel.ignoresMouseEvents = true  // until the frame shows
 panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 ```
 
-### Click-Through ("Hologram" Effect)
-- OverlayHostingView (NSHostingView subclass) handles all interaction in AppKit
-- hitTest returns nil for text areas -> clicks pass through to apps behind
-- Corner grab handles (4 corners): capture mouse for resize
-- Top edge strip: captures mouse for drag/reposition
-- Pattern is identical to Safari Picture-in-Picture
+### Controls and Click-Through
+- Idle: the panel ignores the mouse, so every click goes to the app behind
+- Pointer rests on the lyrics for 0.5s: a frame and bar appear, and the panel takes the mouse
+- Drag inside the frame moves, drag an edge or corner resizes, let go near a screen edge glides into place
+- Click without dragging: sent on to the app behind if Accessibility is allowed. Otherwise Lyro catches one click and steps aside until the pointer moves away
+- Scroll: moves the lyrics; 0.28s after the last scroll the nearest line settles and the song is moved there. The bar offers the way back for 6s. Without timings only the lyrics move
+- After a seek, players report the old position for a moment: `PlayerService` ignores polls while `pendingSeeks > 0`
 - NO keyboard modifiers needed (avoids Raycast/Option key conflicts)
 
 ### Visual Design
@@ -113,9 +150,9 @@ panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 - Current line: opacity 1.0, slightly larger weight
 - Lines 1 away: opacity 0.6
 - Lines 2+ away: opacity 0.35
-- Transition: .animation(.easeInOut(duration: 0.25), value: indexedLine.offset)
+- Motion: critically damped spring at the screen's refresh rate (120Hz), running only while something moves
 - Background: toggleable vibrancy blur (NSVisualEffectView) or semi-transparent dark tint
-- Grab handles: nearly invisible, opacity 0 -> 0.3 on hover
+- Frame: 1.5pt line with a faint opposite outline, only while the pointer rests on the lyrics
 
 ## Settings (via @AppStorage / UserDefaults)
 
@@ -129,6 +166,8 @@ panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 | overlaySize | CGSize | 400x200pt |
 | currentLineBrightness | Double | 1.0 |
 | fadedLineBrightness | Double | 0.4 |
+| autoScroll | Bool | false |
+| showsButtonHints | Bool | true |
 
 Settings window: native macOS-style, accessible from menu bar icon.
 
@@ -154,13 +193,13 @@ Settings window: native macOS-style, accessible from menu bar icon.
 | AppleScript permission denied | Alert guiding to System Settings > Privacy |
 
 ## Permissions Required
-- Accessibility: for floating overlay above all apps
+- Accessibility (optional): for passing clicks on the lyrics to the app behind
 - Automation (Spotify and/or Music): for AppleScript polling, asked per app
 - Network (outgoing): for API calls (automatic with App Sandbox)
 - NO Screen Recording, Full Disk Access, or Contacts needed
 
 ## Build & Distribution
-- Current version: **1.1.0**
+- Current version: **1.2.0**
 - Repo: `github.com/SergM1/Lyro` (public)
 - Unsigned build (no Apple Developer Program). Users bypass Gatekeeper via "Open Anyway"
 - Distribute via GitHub Releases as .zip with .app bundle
@@ -169,14 +208,15 @@ Settings window: native macOS-style, accessible from menu bar icon.
 
 ## Coding Style
 - Use Swift concurrency (async/await) for all network calls
-- OverlayView is a plain struct — NO @Observable, @ObservedObject, or @EnvironmentObject. Data pushed via direct rootView assignment from AppDelegate's 30fps timer.
-- SwiftUI observation is unreliable in borderless NSPanel outside scene graph. Only use direct rootView assignment.
+- The lyrics are plain Core Animation layers, not SwiftUI. AppDelegate pushes new values with `hostingView.lyrics.show(...)`.
+- SwiftUI observation is unreliable in borderless NSPanel outside scene graph. Panels that use SwiftUI (bar, quick settings) get values by direct assignment.
 - Keep files focused: one type per file
 - No third-party dependencies
 - Test AppleScript integration manually (not unit-testable)
 - Use os.Logger for debug logging
 
-## Animation Pitfalls
-- Opacity in OverlayView MUST be inside `foregroundStyle(textColor.opacity(...))`, not a separate `.opacity()` modifier
-- Do NOT use `.transaction { t in t.animation = nil }` — it kills opacity transitions. `.font()` isn't animatable anyway, so it's unnecessary.
-- OverlayView uses GeometryReader for dimensions (fixes grab handle lag during resize)
+## Animation and Energy Pitfalls
+- Don't render the moving lyrics with SwiftUI: laying out and redrawing text 120 times a second cost about 5x more CPU than moving ready-made pictures
+- In `LyricsLayer`, change layers only inside a CATransaction with actions disabled. Otherwise replaced lines fade out over the new ones
+- `NSShadow` offset and blur are in pixels, not points: multiply by `contentsScale`
+- Keep the display link paused while nothing moves

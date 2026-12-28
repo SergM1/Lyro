@@ -31,6 +31,39 @@ nonisolated enum MusicPlayer: CaseIterable {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty
     }
 
+    /// The name macOS uses for it in System Settings.
+    var settingsName: String {
+        switch self {
+        case .spotify: return "Spotify"
+        case .appleMusic: return "Music"
+        }
+    }
+
+    // MARK: - The app itself
+
+    private var appURL: URL? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
+    }
+
+    var isInstalled: Bool { appURL != nil }
+
+    var icon: NSImage? {
+        appURL.map { NSWorkspace.shared.icon(forFile: $0.path) }
+    }
+
+    /// Opens it in the background and waits until it can be asked for permission.
+    func openIfNeeded() async {
+        guard !isRunning, let appURL else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        _ = try? await NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
+        for _ in 0..<20 where !isRunning {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        // Just opened, it doesn't answer yet
+        try? await Task.sleep(for: .seconds(1))
+    }
+
     // MARK: - Permission
 
     /// Whether Lyro may send Apple Events to this player, which must be running.
@@ -44,7 +77,7 @@ nonisolated enum MusicPlayer: CaseIterable {
 
     // MARK: - Reading
 
-    /// AppleScript isn't thread-safe: two scripts running at once can hang, so reads take turns.
+    /// AppleScript isn't thread-safe: two scripts running at once can hang, so scripts take turns.
     private static let scriptQueue = DispatchQueue(label: "smlsv.Lyro.AppleScript")
 
     /// Current track and position, or nil if the player is closed, has no track, or can't be read.
@@ -73,6 +106,31 @@ nonisolated enum MusicPlayer: CaseIterable {
             return error == nil ? result?.stringValue : nil
         }
         return output.flatMap(parse)
+    }
+
+    /// Moves the current song to `position`, in seconds. Waits until the player reports the
+    /// new position: right after a move, it still gives the old one for a moment.
+    func setPosition(_ position: TimeInterval) {
+        guard isRunning else { return }
+
+        // Whole milliseconds, so the script has no decimal separator to get wrong
+        let script = """
+        tell application id "\(bundleIdentifier)"
+            if not running then return
+            set newPosition to \(Int(position * 1000)) / 1000
+            set player position to newPosition
+            repeat 25 times
+                set distance to (player position) - newPosition
+                if distance > -1 and distance < 1 then exit repeat
+                delay 0.02
+            end repeat
+        end tell
+        """
+
+        Self.scriptQueue.sync {
+            var error: NSDictionary?
+            NSAppleScript(source: script)?.executeAndReturnError(&error)
+        }
     }
 
     func parse(_ output: String) -> PlayerSnapshot? {

@@ -17,12 +17,27 @@ final class PlayerService {
     /// The player whose lyrics are showing. Only touched on `pollQueue`.
     private var followedPlayer: MusicPlayer?
 
+    /// Moves asked for but not yet confirmed by the player. Until then, polls may carry the old position.
+    private var pendingSeeks = 0
+
     /// Called on the main queue after each successful poll.
     var onPollUpdate: (() -> Void)?
 
     var interpolatedPosition: TimeInterval {
         guard isPlaying else { return playerPosition }
         return playerPosition + Date().timeIntervalSince(lastPollTime)
+    }
+
+    /// Pretends that a song plays from `position`, for the welcome window.
+    func playDemo(from position: TimeInterval) {
+        isPlaying = true
+        playerPosition = position
+        lastPollTime = Date()
+    }
+
+    func stopDemo() {
+        isPlaying = false
+        playerPosition = 0
     }
 
     func startPolling() {
@@ -38,6 +53,19 @@ final class PlayerService {
     func stopPolling() {
         pollTimer?.cancel()
         pollTimer = nil
+    }
+
+    /// Moves the song. The position here changes at once, and the player follows.
+    func seek(to position: TimeInterval) {
+        playerPosition = position
+        lastPollTime = Date()
+        pendingSeeks += 1
+        pollQueue.async { [weak self] in
+            self?.followedPlayer?.setPosition(position)
+            DispatchQueue.main.async {
+                self?.pendingSeeks -= 1
+            }
+        }
     }
 
     private func schedulePoll() {
@@ -92,8 +120,10 @@ final class PlayerService {
 
             let wasPlaying = self.isPlaying
             self.isPlaying = snapshot.isPlaying
-            self.playerPosition = snapshot.position
-            self.lastPollTime = Date()
+            if self.pendingSeeks == 0 {
+                self.playerPosition = snapshot.position
+                self.lastPollTime = Date()
+            }
 
             if !snapshot.track.isSameTrack(as: self.currentTrack) {
                 self.logger.info("Track changed: \(snapshot.track.name) by \(snapshot.track.artist)")
